@@ -208,6 +208,15 @@ pub(super) fn validate(p: &Value) -> Result<()> {
     Ok(())
 }
 
+// Match both the development catalog and standalone installations, where
+// presets have hashed IDs. Leave other models and explicit templates intact.
+fn coder_template(model: &str) -> bool {
+    Path::new(model)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("qwen2.5-coder-14b-instruct-q6_k.gguf"))
+}
+
 impl Server {
     pub fn running(&self) -> bool {
         self.owner.as_ref().is_some_and(|h| !h.is_finished())
@@ -285,6 +294,11 @@ impl Server {
             ]);
             if let Some(t) = p["template"].as_str() {
                 cmd.args(["--chat-template-file", t]);
+            } else if coder_template(model) {
+                let template = dir.path().join("qwen25-coder.jinja");
+                fs::write(&template, include_str!("qwen25-coder.jinja"))
+                    .map_err(|e| e.to_string())?;
+                cmd.arg("--chat-template-file").arg(template);
             }
             if p["mode"] == "cpu" {
                 cmd.args(["--n-gpu-layers", "0"]);
@@ -394,6 +408,17 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coder_template_only_for_verified_model() {
+        assert!(coder_template(
+            "/models/Qwen2.5-Coder-14B-Instruct-Q6_K.gguf"
+        ));
+        assert!(!coder_template("/models/qwen2.5-3b-instruct-q8_0.gguf"));
+        assert!(!coder_template(
+            "qwen2.5-coder-14b-instruct-q6_k.gguf/other.gguf"
+        ));
+    }
+
     #[test]
     fn recognize_failures_with_split_stderr() {
         let flags = AtomicU8::new(0);

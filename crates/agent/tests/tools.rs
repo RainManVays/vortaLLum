@@ -202,6 +202,9 @@ fn reject_invalid_nested_arguments_before_any_action() {
     string_bool["dry_run"] = "true".into();
     for (i,bad) in [
         call("bad","glob",json!({"pattern":"../**/*"})),
+        call("bad","read_file",json!({"path":"file.txt","offset":-1})),
+        call("bad","read_file",json!({"path":"file.txt","start_line":0})),
+        call("bad","read_file",json!({"path":"file.txt","offset":0.5})),
         call("bad","read_multiple_files",json!({"paths":["file.txt","../out"]})),
         call("bad","read_multiple_files",json!({"paths":["a","./a"]})),
         call("bad","apply_changes",invalid),
@@ -355,4 +358,63 @@ fn disabled_network_tool_cannot_be_requested_by_model() {
         Ok(json!({"tool_calls":[call("fetch","fetch_url",json!({"url":"https://example.org"}))]}))
     })).unwrap_err();
     assert_eq!(err, "permission_denied");
+}
+
+#[test]
+fn large_project_documents_reach_the_model_and_history() {
+    let (dir, db, mut req) = setup();
+    req["settings"]["policy"] = json!("read");
+    req["text"] = json!("в чем суть проекта?");
+    let examples = [
+        ("README.md", "# vortaLLum\nЛокальный чат с моделями.\n"),
+        ("SPEC.md", "# Спецификация\nПоддержка GGUF.\n"),
+    ];
+    for (name, intro) in examples {
+        fs::write(
+            dir.path().join(name),
+            format!("{intro}{}\nмаркер в конце", "я".repeat(80000)),
+        )
+        .unwrap();
+    }
+    let mut round = 0;
+    db.run(req, &AtomicBool::new(false), &mut |_, _| {}, &mut |_| panic!("unexpected approval"),
+        Some(&mut |body, _| {
+            round += 1;
+            let messages = body["messages"].as_array().unwrap();
+            let last = messages.last().unwrap()["content"].as_str().unwrap();
+            match round {
+                1 => Ok(json!({"tool_calls":[call("tree","directory_tree",json!({"path":"."}))]})),
+                2 => {
+                    assert!(last.contains("README.md") && last.contains("SPEC.md"));
+                    Ok(json!({"tool_calls":[call("read","read_file",json!({"path":"README.md"}))]}))
+                }
+                3 => {
+                    assert!(last.contains(examples[0].1) && last.contains("next_offset="), "{:.180}",last);
+                    Ok(json!({"tool_calls":[call("docs","read_multiple_files",json!({"paths":["README.md","SPEC.md"]}))]}))
+                }
+                4 => {
+                    assert!(last.len() <= 65536);
+                    let docs: Value = serde_json::from_str(last).unwrap();
+                    for (name, intro) in examples {
+                        assert!(docs[name].as_str().unwrap().contains(intro));
+                    }
+                    Ok(json!({"tool_calls":[call("search","search_content",json!({"path":".","pattern":"маркер в конце"}))]}))
+                }
+                _ => {
+                    assert!(last.contains("README.md:4:") && last.contains("SPEC.md:4:"));
+                    Ok(json!({"content":"Локальный чат с моделями GGUF."}))
+                }
+            }
+        })).unwrap();
+    let history = db.read_chat("s").unwrap();
+    assert_eq!(round, 5);
+    assert_eq!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool" && m["status"] == "ok")
+            .count(),
+        4
+    );
 }

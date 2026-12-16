@@ -285,3 +285,39 @@ fn custom_and_nproc_in_real_sandbox() {
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn commands_printed_as_markdown_or_json_stay_in_the_chat() {
+    for text in [
+        "```sh\ngrep -m1 'model name' /proc/cpuinfo\n```",
+        r#"{"name":"run_bash","arguments":{"command":"nproc"}}"#,
+    ] {
+        let store = chat();
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request();
+        req["workspace"] = json!(dir.path());
+        req["text"] = json!("узнай какой у меня CPU");
+        req["settings"]["tools"] = json!(["run_bash"]);
+        store
+            .run(
+                req,
+                &AtomicBool::new(false),
+                &mut |event, _| assert!(!matches!(event, "tool.requested" | "tool.result")),
+                &mut |_| panic!("plain text must not trigger an approval"),
+                Some(&mut |body, emit| {
+                    let system = body["messages"][0]["content"].as_str().unwrap();
+                    assert!(system.starts_with("System text\n\nLocal skills"));
+                    assert_eq!(
+                        system.contains("run_bash"),
+                        body["tools"][0]["function"]["name"] == "run_bash"
+                    );
+                    emit("request.sent", json!({}));
+                    Ok(json!({"content":text}))
+                }),
+            )
+            .unwrap();
+        let history = store.read_chat("chat").unwrap();
+        assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(history["messages"][1]["content"], text);
+    }
+}

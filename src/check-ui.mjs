@@ -425,6 +425,31 @@ try {
               send(6, args.run_id, { status: 'failed', error: 'context_full: 8700 + 1024 > 8192' })
               return { run_id: args.run_id }
             }
+            if (args.text === 'Test file cards') {
+              const { run_id } = args
+              const error = 'Error: file_not_found'
+              const part = '[File excerpt: offset=0, size=81920 bytes, next_offset=8192]\nPRIVATE_TEXT'
+              send(1, run_id, { auto: true })
+              send(3, run_id, { status: 'error', text: error })
+              window.finishCards = () => {
+                for (const [name, status, content] of [
+                  ['read_file', 'error', error],
+                  ['read_file', 'ok', part],
+                  ['read_multiple_files', 'ok', JSON.stringify({ 'a.txt': 'short', 'b.txt': part })],
+                  ['read_file', 'ok', error], // A file can contain text resembling an error.
+                  ['read_file', 'error', 'Error: expected_single_text_file_up_to_64_KiB'],
+                ]) {
+                  const id = 'file-' + chat.messages.length
+                  const tool_calls = [{ id, function: { name, arguments: '{}' } }]
+                  chat.messages.push(
+                    { role: 'assistant', run_id, tool_calls },
+                    { role: 'tool', run_id, tool_call_id: id, status, content },
+                  )
+                }
+                send(6, run_id)
+              }
+              return { run_id }
+            }
             if (args.text === 'Test question') {
               window.stream({
                 payload: {
@@ -1102,6 +1127,29 @@ try {
       await screen('error')
     }
   }
+  // Live and saved file cards must keep the actual content behind a click.
+  await page.goto('https://ui.local/')
+  await composer.fill('Test file cards')
+  await click('Отправить')
+  const cards = page.locator('.tool summary')
+  await cards.getByText('Файл не найден').waitFor()
+  await page.evaluate(() => window.finishCards())
+  await cards.getByText('Нужен текстовый файл до 64 КиБ').waitFor()
+  assert.deepEqual(await cards.locator('.sub').allInnerTexts(), [
+    'Файл не найден', 'Фрагмент', 'Есть фрагменты', 'Готово', 'Нужен текстовый файл до 64 КиБ',
+  ])
+  assert.equal(await page.locator('.tool details[open]').count(), 0)
+  const excerpt = page.locator('.tool').nth(1).getByText(/PRIVATE_TEXT/)
+  assert.equal(await excerpt.isVisible(), false)
+  await cards.nth(1).click()
+  await excerpt.waitFor()
+  await click('Настройки')
+  await click('Внешний вид')
+  await click('English')
+  await click('Save')
+  await cards.getByText('File not found').waitFor()
+  await cards.getByText('Excerpt', { exact: true }).waitFor()
+  await cards.getByText('Includes excerpts').waitFor()
   assert.deepEqual(errors, [])
   console.log(
     'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, logo, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',

@@ -112,16 +112,16 @@ export function manual(t: T) {
   add(
     'agent',
     agent,
-    'read_file read_multiple_files glob search_content directory_tree write_file replace_in_file apply_changes запись чтение файлы поиск edit',
-    'Укажите рабочую папку. «Чтение в папке» разрешает чтение и поиск без отдельного запроса. Для чтения доступны файлы UTF-8 до 64 КиБ, до 16 путей. Скрытые пути и ссылки исключены. Перед изменением файла агент читает его в текущем ходе. Каждая запись требует подтверждения. Проверьте разницу. Подключённая папка реальна и в демо.',
-    'Choose a project folder. Read in folder permits reads and searches without individual approvals. Reads allow UTF-8 files up to 64 KiB, up to 16 paths. Hidden paths and symlinks are excluded. The agent reads an existing file in this turn before editing. Check the diff and approve each write. Selected folders are real even in Demo.',
+    'read_file read_multiple_files glob search_content directory_tree write_file replace_in_file apply_changes запись чтение файлы поиск фрагмент строки edit excerpt offset start_line end_line',
+    'Укажите рабочую папку. «Чтение в папке» разрешает чтение и поиск без отдельного запроса. Скрытые пути и ссылки исключены. read_file читает UTF-8 до 8 МиБ. Файлы больше 64 КиБ выдаются фрагментами до 8 КиБ. Для продолжения передайте next_offset как offset в байтах. Можно выбрать строки через start_line и end_line, нумерация с 1, обе границы включены. read_multiple_files принимает до 16 путей. Лимит результата — 64 КиБ. Для правок доступны файлы до 64 КиБ после полного чтения в текущем ходе. Проверьте разницу и подтвердите каждую запись. Подключённая папка реальна и в демо.',
+    'Choose a project folder. Read in folder permits reads and searches without individual approvals. Hidden paths and symlinks are excluded. read_file accepts UTF-8 files up to 8 MiB. Files over 64 KiB return excerpts up to 8 KiB. Pass next_offset as the byte offset to continue. Use start_line and end_line for a 1-based inclusive line range. read_multiple_files accepts up to 16 paths. The result limit is 64 KiB. Editing requires a full read in the current turn and a file up to 64 KiB. Check the diff and approve each write. Selected folders are real even in Demo.',
   )
   add(
     'agent',
     agent,
-    'песочница команда код ядра bash python custom_ nproc sandbox bubblewrap run_bash run_python',
-    'Для команды nproc включите run_bash и выберите папку. Проверьте bwrap, prlimit и интерпретатор. «Добавить инструмент» создаёт фиксированную программу Bash или Python 3 с именем custom_… и описанием до 512 байт, код до 16 КиБ. Включите инструмент отдельно. Каждый запуск требует подтверждения. В /work видна вся папка, включая скрытые файлы. Сеть и запись в проект отключены. Лимит 30 с. Вывод получит модель.',
-    'For nproc enable run_bash and choose a folder. Check bwrap, prlimit and the interpreter. Add tool creates a fixed Bash or Python 3 program named custom_… with a description up to 512 bytes and source up to 16 KiB. Enable separately. Each run needs approval. The whole project including hidden files is readable at /work. Network and project writes are disabled. Timeout 30 s. The model receives output.',
+    'процессор CPU /proc/cpuinfo песочница команда код ядра bash python custom_ nproc sandbox bubblewrap run_bash run_python',
+    'Чтобы узнать модель CPU, включите run_bash, выберите папку и попросите агента проверить /proc/cpuinfo. Для числа доступных потоков подходит nproc. Команда lscpu требует недоступный в песочнице /sys. Проверьте bwrap, prlimit и интерпретатор. «Добавить инструмент» создаёт фиксированную программу Bash или Python 3 с именем custom_… и описанием до 512 байт, код до 16 КиБ. Включите инструмент отдельно. Каждый запуск требует подтверждения. В /work видна вся папка, включая скрытые файлы. Сеть и запись в проект отключены. Лимит 30 с. Вывод получит модель.',
+    'To identify the CPU, enable run_bash, choose a folder and ask the agent to check /proc/cpuinfo. Use nproc for the available thread count. The sandbox lacks /sys, which lscpu needs. Check bwrap, prlimit and the interpreter. Add tool creates a fixed Bash or Python 3 program named custom_… with a description up to 512 bytes and source up to 16 KiB. Enable separately. Each run needs approval. The whole project including hidden files is readable at /work. Network and project writes are disabled. Timeout 30 s. The model receives output.',
   )
   add(
     'agent',

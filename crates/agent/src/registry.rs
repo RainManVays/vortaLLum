@@ -30,9 +30,13 @@ fn schemas() -> &'static [Value] {
             "content":text,"status":{"type":"string","enum":["pending","in_progress","completed"]}
         }),&["content","status"]);
         vec![
-            tool("read_file","Read one UTF-8 text file.",
-                object(json!({"path":path}),&["path"])),
-            tool("read_multiple_files","Read a list of UTF-8 text files, up to 64 KiB total.",
+            tool("read_file","Read a relative project path only (UTF-8, up to 8 MiB). System paths are forbidden. Large files return an excerpt. For more, pass next_offset as offset, or request inclusive 1-based lines.",
+                object(json!({"path":path,
+                    "offset":{"type":"integer","minimum":0,"description":"Byte offset for continuation"},
+                    "start_line":{"type":"integer","minimum":1},
+                    "end_line":{"type":"integer","minimum":1}
+                }),&["path"])),
+            tool("read_multiple_files","Read up to 16 UTF-8 files. Large files return opening excerpts. Continue with read_file.",
                 object(json!({"paths":array(path.clone(),16)}),&["paths"])),
             tool("directory_tree","List visible files under a directory. Use . for the entire project.",
                 object(json!({"path":path}),&["path"])),
@@ -54,7 +58,7 @@ fn schemas() -> &'static [Value] {
                 object(json!({"todos":array(todo,32)}),&["todos"])),
             tool("ask_user_question","Ask the user one question. Optionally suggest choices.",
                 object(json!({"question":text,"options":array(text.clone(),8)}),&["question"])),
-            tool("run_bash","Run Bash in a sandbox. Read-only /work. No network. 30 second timeout.",
+            tool("run_bash","Run a Bash command on the local Linux computer. CPU model command: grep -m1 'model name' /proc/cpuinfo. Use nproc for thread count. Read-only /work, no /sys or network, 30s timeout.",
                 object(json!({"command":text}), &["command"])),
             tool("run_python","Run Python 3 in a sandbox. Read-only /work. No network. 30 second timeout.",
                 object(json!({"code":text}), &["code"])),
@@ -125,6 +129,9 @@ fn conforms(data: &Value, schema: &Value) -> bool {
                     .is_none_or(|choices| choices.contains(data))
         }),
         Some("boolean") => data.is_boolean(),
+        Some("integer") => data
+            .as_u64()
+            .is_some_and(|n| n >= schema["minimum"].as_u64().unwrap_or(0)),
         _ => false,
     }
 }

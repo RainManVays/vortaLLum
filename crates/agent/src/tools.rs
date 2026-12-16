@@ -13,7 +13,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tempfile::{NamedTempFile, TempDir};
 
-const MAX_TEXT: usize = 65536;
+pub(crate) const MAX_TEXT: usize = 65536;
+pub(crate) const MAX_FILE: usize = 8 * 1024 * 1024;
+pub(crate) const PAGE: usize = 8192;
 
 pub fn validate_path(field: &mut Value) -> Result<()> {
     let path = field.as_str().ok_or("invalid_path")?;
@@ -153,23 +155,101 @@ fn identity(file: &File) -> Result<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 
-fn read_text(file: &File) -> Result<Snapshot> {
+fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
     let m = file.metadata()?;
-    if !m.is_file() || m.nlink() != 1 || m.len() > MAX_TEXT as u64 {
-        return Err("expected_single_text_file_up_to_64_KiB".into());
+    if !m.is_file() || m.nlink() != 1 {
+        return Err("unsupported_file: expected a regular file with one link".into());
     }
-    let mut text = String::new();
+    if m.len() > limit as u64 {
+        return Err(format!("file_too_large: {} bytes, limit {limit} bytes", m.len()).into());
+    }
+    let mut bytes = Vec::new();
     File::open(fd_path(file))?
-        .take(MAX_TEXT as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_TEXT || text.contains('\0') {
-        return Err("unsupported_file".into());
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err("file_too_large".into());
     }
+    let text = String::from_utf8(bytes)
+        .ok()
+        .filter(|s| !s.contains('\0'))
+        .ok_or_else(|| format!("unsupported_file: binary or non-UTF-8, {} bytes", m.len()))?;
     Ok(Snapshot {
         identity: identity(file)?,
         mode: m.mode() & 0o777,
         text,
     })
+}
+
+fn document(root: &File, path: &Path) -> Result<Snapshot> {
+    let file = resolve(root, path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "file_not_found".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "permission_denied".to_owned(),
+        _ => e.to_string(),
+    })?;
+    read_text(&file, MAX_FILE)
+}
+
+impl Snapshot {
+    // None means the entire text can be returned verbatim and used for edits.
+    // Continuations are byte-exact, including CRLF and exceptionally long lines.
+    fn excerpt(&self, args: &Value) -> Result<Option<String>> {
+        let text = &self.text;
+        let size = text.len();
+        let mut start = args["offset"].as_u64().unwrap_or(0) as usize;
+        let mut stop = size;
+        if args.get("start_line").is_some() || args.get("end_line").is_some() {
+            let first = args["start_line"].as_u64().unwrap_or(1);
+            let last = args["end_line"].as_u64().unwrap_or(u64::MAX);
+            if first == 0 || last < first || args.get("offset").is_some() {
+                return Err(
+                    "invalid_line_range: use 1-based inclusive lines or offset alone".into(),
+                );
+            }
+            if first > 1 {
+                start = text
+                    .match_indices('\n')
+                    .nth((first - 2) as usize)
+                    .map(|(i, _)| i + 1)
+                    .filter(|&i| i < size)
+                    .ok_or("invalid_line_range: start_line is past EOF")?;
+            }
+            if last < size as u64 {
+                if let Some((i, _)) = text[start..]
+                    .match_indices('\n')
+                    .nth((last - first) as usize)
+                {
+                    stop = start + i + 1;
+                }
+            }
+        } else if (start > 0 && start >= size) || !text.is_char_boundary(start) {
+            return Err(
+                "invalid_offset: use the exact next_offset from the previous excerpt".into(),
+            );
+        }
+        if start == 0 && stop == size && size <= MAX_TEXT {
+            return Ok(None);
+        }
+        Ok(Some(excerpt_text(text, size, start, stop, PAGE)))
+    }
+}
+
+fn excerpt_text(text: &str, size: usize, start: usize, stop: usize, cap: usize) -> String {
+    let mut end = text.floor_char_boundary(stop.min(start + cap));
+    if end < stop {
+        if let Some(i) = text[start..end].rfind('\n').filter(|i| *i >= cap / 2) {
+            end = start + i + 1;
+        }
+    }
+    let next = if end < size {
+        format!("next_offset={end}")
+    } else {
+        "EOF".to_owned()
+    };
+    format!(
+        "[File excerpt: offset={start}, size={size} bytes, {next}]\n{}",
+        &text[start..end]
+    )
 }
 
 pub struct Edit {
@@ -238,7 +318,7 @@ impl Workspace {
         if before.is_none() {
             match resolve(&self.root, path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "write_file" => (),
-                _ => return Err("read_file_required_before_edit".into()),
+                _ => return Err("full_read_required_before_edit: read the entire file first. Editing is limited to 64 KiB.".into()),
             }
         }
         let old = before.as_ref().map_or("", |s| s.text.as_str());
@@ -297,29 +377,15 @@ impl Workspace {
             });
         }
         if name == "read_multiple_files" {
-            let mut pending = HashMap::new();
-            let mut content = serde_json::Map::new();
-            for p in args["paths"].as_array().unwrap() {
-                check_cancel(cancel)?;
-                let path = Path::new(p.as_str().unwrap());
-                let snapshot = read_text(&resolve(&self.root, path)?)?;
-                content.insert(
-                    path.to_string_lossy().into_owned(),
-                    snapshot.text.clone().into(),
-                );
-                pending.insert(path.to_owned(), snapshot);
-            }
-            let output = Value::Object(content).to_string();
-            if output.len() > MAX_TEXT {
-                return Err("result_too_large".into());
-            }
-            self.reads.extend(pending);
-            return Ok(output);
+            return self.read_batch(args["paths"].as_array().unwrap(), cancel);
         }
         let path = path_arg(name, args)?;
         match name {
             "read_file" => {
-                let snapshot = read_text(&resolve(&self.root, path)?)?;
+                let snapshot = document(&self.root, path)?;
+                if let Some(part) = snapshot.excerpt(args)? {
+                    return Ok(part);
+                }
                 let text = snapshot.text.clone();
                 self.reads.insert(path.to_owned(), snapshot);
                 Ok(text)
@@ -343,6 +409,53 @@ impl Workspace {
                 cancel,
             ),
             _ => Err("unsupported_tool".into()),
+        }
+    }
+
+    fn read_batch(&mut self, paths: &[Value], cancel: &AtomicBool) -> Result<String> {
+        let mut files = Vec::new();
+        for path in paths {
+            check_cancel(cancel)?;
+            let path = path.as_str().unwrap();
+            let mut snapshot =
+                document(&self.root, Path::new(path)).map_err(|e| format!("{e} ({path})"))?;
+            let size = snapshot.text.len();
+            // Only keep the opening page of a large file while reading the rest.
+            if size > MAX_TEXT {
+                snapshot
+                    .text
+                    .truncate(snapshot.text.floor_char_boundary(PAGE));
+                snapshot.text.shrink_to_fit();
+            }
+            files.push((path, size, snapshot));
+        }
+        // Account for paths, quotes and JSON escaping. Shrink excerpts only
+        // when needed, without re-opening files or authorizing partial edits.
+        let mut limit = MAX_TEXT;
+        loop {
+            check_cancel(cancel)?;
+            let mut content = serde_json::Map::new();
+            for (path, size, snapshot) in &files {
+                let text = if *size <= limit {
+                    snapshot.text.clone()
+                } else {
+                    excerpt_text(&snapshot.text, *size, 0, *size, PAGE.min(limit))
+                };
+                content.insert((*path).to_owned(), text.into());
+            }
+            let output = Value::Object(content).to_string();
+            if output.len() <= MAX_TEXT {
+                for (path, size, snapshot) in files {
+                    if size <= limit {
+                        self.reads.insert(path.into(), snapshot);
+                    }
+                }
+                return Ok(output);
+            }
+            if limit <= 256 {
+                return Err("result_too_large: use read_file for each path separately".into());
+            }
+            limit = PAGE.min(limit / 2);
         }
     }
 
@@ -403,7 +516,7 @@ impl Workspace {
         stage.as_file().sync_all()?;
         if let Some(original) = &edit.before {
             let current = resolve(&self.root, path);
-            let current = current.ok().and_then(|f| read_text(&f).ok());
+            let current = current.ok().and_then(|f| read_text(&f, MAX_TEXT).ok());
             if current.as_ref() != Some(original) {
                 return Err("file_changed".into());
             }
@@ -430,6 +543,7 @@ impl Workspace {
         let mut stack = vec![(root.to_owned(), 0)];
         let mut visited = 0;
         let mut hits = 0;
+        let mut search_remaining = 64 * 1024 * 1024u64;
         let deadline = Instant::now() + Duration::from_secs(10);
         'walk: while let Some((path, depth)) = stack.pop() {
             let dir = resolve(&self.root, &path)?;
@@ -469,7 +583,15 @@ impl Workspace {
                     }
                 }
                 let line = if let Some(needle) = pattern {
-                    let Ok(snapshot) = read_text(&file) else {
+                    if metadata.len() > MAX_FILE as u64 {
+                        continue;
+                    }
+                    if metadata.len() > search_remaining {
+                        result.push_str("[truncated]");
+                        break 'walk;
+                    }
+                    search_remaining -= metadata.len();
+                    let Ok(snapshot) = read_text(&file, MAX_FILE) else {
                         continue;
                     };
                     let Some((i, line)) = snapshot
@@ -499,6 +621,146 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn read(workspace: &mut Workspace, args: Value) -> Result<String> {
+        workspace.execute("read_file", &args, None, &AtomicBool::new(false))
+    }
+
+    #[test]
+    #[ignore = "Local acceptance with the full project README and private SPEC"]
+    fn project_documents_match_disk() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let mut workspace = Workspace::open(root.to_str(), false).unwrap();
+        let files = [json!("README.md"), json!("SPEC.md")];
+        let batch = workspace
+            .read_batch(&files, &AtomicBool::new(false))
+            .unwrap();
+        let batch: Value = serde_json::from_str(&batch).unwrap();
+        for file in files {
+            let path = file.as_str().unwrap();
+            let expected = std::fs::read_to_string(root.join(path)).unwrap();
+            let mut actual = String::new();
+            let mut pages = 0;
+            while actual.len() < expected.len() {
+                let part =
+                    read(&mut workspace, json!({"path":path,"offset":actual.len()})).unwrap();
+                if pages == 0 {
+                    assert_eq!(batch[path].as_str().unwrap(), part);
+                }
+                let (_, body) = part.split_once('\n').unwrap();
+                assert!(!body.is_empty());
+                actual.push_str(body);
+                pages += 1;
+            }
+            assert!(actual == expected, "mismatch in {path}");
+            eprintln!("{path}: {pages} pages, {} bytes verified", actual.len());
+        }
+    }
+
+    #[test]
+    fn continuations_round_trip_utf8_crlf_and_very_long_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Workspace::open(dir.path().to_str(), false).unwrap();
+        let original = format!(
+            "{}я🚀\r\n{}\n{}",
+            "a".repeat(PAGE - 1),
+            "🤝я".repeat(24000),
+            "конец"
+        );
+        std::fs::write(dir.path().join("large"), &original).unwrap();
+        let mut text = String::new();
+        loop {
+            let page = read(&mut w, json!({"path":"large","offset":text.len()})).unwrap();
+            let (header, content) = page.split_once('\n').unwrap();
+            assert!(header.starts_with("[File excerpt:"));
+            assert!(!content.is_empty() && content.len() <= PAGE);
+            text.push_str(content);
+            if header.ends_with("EOF]") {
+                break;
+            }
+            assert!(header.ends_with(&format!("next_offset={}]", text.len())));
+        }
+        assert_eq!(text, original);
+        assert!(w.reads.is_empty());
+        for offset in [PAGE, original.len(), usize::MAX] {
+            let err = read(&mut w, json!({"path":"large","offset":offset})).unwrap_err();
+            assert!(err.to_string().starts_with("invalid_offset"));
+        }
+    }
+
+    #[test]
+    fn partial_reads_do_not_enable_edits_and_full_reads_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Workspace::open(dir.path().to_str(), false).unwrap();
+        std::fs::write(dir.path().join("f"), "один\r\nдва\r\nтри").unwrap();
+        let part = read(&mut w, json!({"path":"f","start_line":2,"end_line":2})).unwrap();
+        assert_eq!(part.split_once('\n').unwrap().1, "два\r\n");
+        let args = json!({"path":"f","content":"new"});
+        assert!(w.preview("write_file", &args).is_err());
+        for bad in [
+            json!({"path":"f","start_line":4}),
+            json!({"path":"f","start_line":3,"end_line":1}),
+            json!({"path":"f","start_line":2,"offset":1}),
+        ] {
+            assert!(read(&mut w, bad)
+                .unwrap_err()
+                .to_string()
+                .starts_with("invalid_line_range"));
+        }
+        assert_eq!(
+            read(&mut w, json!({"path":"f"})).unwrap(),
+            "один\r\nдва\r\nтри"
+        );
+        assert!(w.preview("write_file", &args).unwrap().is_some());
+    }
+
+    #[test]
+    fn large_batch_fits_including_json_escapes_and_preserves_edit_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Workspace::open(dir.path().to_str(), false).unwrap();
+        let paths: Vec<_> = (0..16).map(|i| json!(format!("file{i}"))).collect();
+        for path in &paths {
+            std::fs::write(
+                dir.path().join(path.as_str().unwrap()),
+                "я\n\t\"".repeat(14000),
+            )
+            .unwrap();
+        }
+        let output = w.read_batch(&paths, &AtomicBool::new(false)).unwrap();
+        assert!(output.len() <= MAX_TEXT);
+        let files: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(files.as_object().unwrap().len(), 16);
+        assert!(files
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|v| v.as_str().unwrap().contains("next_offset=")));
+        assert!(w.reads.is_empty());
+        assert!(w
+            .preview("write_file", &json!({"path":"file0","content":"unsafe"}))
+            .is_err());
+    }
+
+    #[test]
+    fn file_errors_distinguish_missing_binary_and_excess_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Workspace::open(dir.path().to_str(), false).unwrap();
+        let path = dir.path().join("f");
+        let mut failure = || read(&mut w, json!({"path":"f"})).unwrap_err().to_string();
+        assert_eq!(failure(), "file_not_found");
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(failure().starts_with("unsupported_file"));
+        std::fs::write(&path, format!("{}\0", "a".repeat(MAX_TEXT + 1))).unwrap();
+        assert!(failure().starts_with("unsupported_file"));
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_FILE as u64 + 1)
+            .unwrap();
+        assert!(failure().starts_with("file_too_large"));
+    }
+
     #[test]
     fn download_binary_no_overwrite_cancel_and_size_limit() {
         let dir = tempfile::tempdir().unwrap();

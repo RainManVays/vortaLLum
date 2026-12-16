@@ -136,13 +136,80 @@ export function toolNotice(t: T, name: string) {
     )
   if (['apply_changes', 'replace_in_file', 'write_file'].includes(name))
     return t(
-      'Перед записью проверьте изменения и подтвердите действие. Для изменения существующего файла агент должен сначала прочитать его в текущем ходе.',
-      'Review and approve edits before writing. The agent must read existing files in the current turn before editing.',
+      'Перед записью проверьте и подтвердите изменения. Лимит файла для правок — 64 КиБ. Существующий файл агент должен целиком прочитать в текущем ходе.',
+      'Review and approve edits before writing. Files are limited to 64 KiB for editing. The agent must read the entire existing file in this turn first.',
     )
-  return t(
-    'Пути отсчитываются от папки проекта. Скрытые пути и символические ссылки исключены. Для чтения доступны текстовые файлы UTF-8 до 64 КиБ.',
-    'Paths are relative to the project folder. Hidden paths and symlinks are excluded. Reads are limited to UTF-8 text up to 64 KiB.',
+  const paths = t(
+    'Пути отсчитываются от папки проекта. Скрытые пути и символические ссылки исключены.',
+    'Paths are relative to the project folder. Hidden paths and symlinks are excluded.',
   )
+  if (name === 'read_file')
+    return (
+      paths +
+      t(
+        ' UTF-8 до 8 МиБ. Файлы больше 64 КиБ читаются по 8 КиБ. offset задаёт смещение в байтах. start_line и end_line задают строки с 1 включительно.',
+        ' UTF-8 up to 8 MiB. Files over 64 KiB are read in 8 KiB chunks. Use offset in bytes or start_line and end_line for a 1-based inclusive line range.',
+      )
+    )
+  if (name === 'read_multiple_files')
+    return (
+      paths +
+      t(
+        ' До 16 файлов UTF-8 по 8 МиБ. Для файлов больше 64 КиБ возвращается первый фрагмент до 8 КиБ. Общий лимит ответа — 64 КиБ.',
+        ' Up to 16 UTF-8 files of up to 8 MiB each. Files over 64 KiB return the first 8 KiB at most. The total response is limited to 64 KiB.',
+      )
+    )
+  return paths
+}
+
+export function fileResultLabel(t: T, name: string, status: string, result?: string) {
+  if (!result) return
+  if (status === 'ok' || status === 'imported') {
+    const marker = '[File excerpt:'
+    if (name === 'read_file' && result.startsWith(marker)) return t('Фрагмент', 'Excerpt')
+    if (name === 'read_multiple_files' && result.includes(marker)) {
+      try {
+        const files = JSON.parse(result)
+        if (Object.values(files).some((text) => typeof text === 'string' && text.startsWith(marker)))
+          return t('Есть фрагменты', 'Includes excerpts')
+      } catch {
+        // Historical results may be plain text.
+      }
+    }
+  }
+  if (status !== 'error' && status !== 'imported') return
+  if (
+    ![
+      'read_file',
+      'read_multiple_files',
+      'directory_tree',
+      'glob',
+      'search_content',
+      'write_file',
+      'replace_in_file',
+      'apply_changes',
+      'download_file',
+    ].includes(name)
+  )
+    return
+  const code = /^Error:\s+(\w+)/.exec(result)?.[1]
+  if (!code) return
+  const reasons: Record<string, string> = {
+    file_not_found: t('Файл не найден', 'File not found'),
+    unsupported_file: t('Формат файла не поддерживается', 'Unsupported file'),
+    file_too_large: t('Файл больше 8 МиБ', 'File exceeds 8 MiB'),
+    invalid_offset: t('Неверное смещение', 'Invalid byte offset'),
+    invalid_line_range: t('Неверный диапазон строк', 'Invalid line range'),
+    expected_single_text_file_up_to_64_KiB: t(
+      'Нужен текстовый файл до 64 КиБ',
+      'Text file up to 64 KiB required',
+    ),
+    result_too_large: t('Результат больше 64 КиБ', 'Result exceeds 64 KiB'),
+    read_file_required_before_edit: t('Сначала прочитайте файл', 'Read file before editing'),
+    full_read_required_before_edit: t('Требуется полное чтение', 'Full read required'),
+    permission_denied: t('Нет доступа', 'Permission denied'),
+  }
+  if (Object.hasOwn(reasons, code)) return reasons[code]
 }
 
 export function visible(value: unknown) {

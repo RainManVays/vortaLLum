@@ -1,0 +1,40 @@
+{# ChatML for Qwen2.5 Coder. Use ordinary XML tokens for the function envelope. #}
+{%- set system = 'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.' %}
+{%- if messages[0].role == 'system' %}
+    {%- set system = messages[0].content %}
+{%- endif %}
+{{- '<|im_start|>system\n' + system }}
+{%- if tools %}
+    {{- '\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>' }}
+    {%- for item in tools %}
+        {{- '\n' + (item | tojson) }}
+    {%- endfor %}
+    {{- '\n</tools>\n\nFor each function call, return a json object with function name and arguments within <function_call></function_call> XML tags:\n<function_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</function_call>' }}
+{%- endif %}
+{{- '<|im_end|>\n' }}
+{%- for m in messages %}
+    {%- if m.role == 'tool' %}
+        {%- if loop.first or messages[loop.index0 - 1].role != 'tool' %}
+            {{- '<|im_start|>user' }}
+        {%- endif %}
+        {{- '\n<tool_response>\n' + m.content + '\n</tool_response>' }}
+        {%- if loop.last or messages[loop.index0 + 1].role != 'tool' %}
+            {{- '<|im_end|>\n' }}
+        {%- endif %}
+    {%- elif not (loop.first and m.role == 'system') %}
+        {{- '<|im_start|>' + m.role }}
+        {%- if m.content or not m.tool_calls %}
+            {{- '\n' + m.content }}
+        {%- endif %}
+        {%- if m.role == 'assistant' and m.tool_calls %}
+            {%- for call in m.tool_calls %}
+                {%- set fn = call.function if call.function is defined else call %}
+                {{- '\n<function_call>\n{"name": ' + (fn.name | tojson) + ', "arguments": ' + (fn.arguments | tojson) + '}\n</function_call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}

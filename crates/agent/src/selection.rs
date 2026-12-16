@@ -111,7 +111,10 @@ fn limits(key: &str) -> Value {
         }
         "todowrite" => json!({"items":32,"in_progress":1}),
         "ask_user_question" => json!({"options":8,"question_bytes":4096}),
-        "read_multiple_files" => json!({"files":16,"text_bytes":65536}),
+        "read_file" | "read_multiple_files" => json!({
+            "files":if key=="read_file" {1} else {16},
+            "file_bytes":tools::MAX_FILE, "excerpt_bytes":tools::PAGE,"text_bytes":tools::MAX_TEXT
+        }),
         "apply_changes" => json!({"files":1,"operations":16,"text_bytes":65536}),
         _ => json!({"text_bytes":65536}),
     }

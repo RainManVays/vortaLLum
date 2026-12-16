@@ -614,3 +614,147 @@ fn live_setup_then_nproc() {
     let saved = call(&s, "read_chat", json!({"id":id})).unwrap();
     assert!(saved["messages"].to_string().contains("nproc"));
 }
+
+#[test]
+#[ignore = "Live Qwen2.5 3B Q8, all built-in tools and an isolated workspace"]
+fn live_agent_cpu_question_3b() {
+    cpu_question("qwen2.5-3b-instruct-q8", false);
+}
+
+#[test]
+#[ignore = "Live Qwen2.5 Coder 14B Q6, all built-in tools and an isolated workspace"]
+fn live_agent_cpu_question_14b() {
+    cpu_question("qwen2.5-coder-14b-instruct-q6", false);
+}
+
+#[test]
+#[ignore = "Live Qwen2.5 3B Q8, follow-up after simulated previous refusal"]
+fn live_agent_cpu_followup() {
+    cpu_question("qwen2.5-3b-instruct-q8", true);
+}
+
+fn cpu_question(preset: &str, followup: bool) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let s = Service::open(root.into(), dir.path().into()).unwrap();
+    let data = call(&s, "bootstrap", json!({})).unwrap();
+    let id = &data["chat"]["id"];
+    let mut cfg = data["defaults"].clone();
+    cfg["engine"] = json!("native");
+    cfg["mode"] = if std::env::var("VORTALLUM_TEST_HYBRID").as_deref() == Ok("1") {
+        json!("hybrid")
+    } else {
+        json!("cpu")
+    };
+    cfg["preset"] = json!(preset);
+    cfg["context"] = json!(32768);
+    cfg["threads"] = json!(crate::hardware::logical_cpus().min(6));
+    cfg["threads_auto"] = json!(false);
+    cfg["max_tokens"] = json!(160);
+    cfg["seed"] = json!(42);
+    cfg["tools"] = json!(vortallum_agent::tool_names());
+    cfg["agent"] = json!(true);
+    cfg["workspace"] = json!(project.path());
+    let question = "узнай какой у меня CPU";
+    let text = if followup {
+        s.store.run(json!({"session_id":id,"run_id":"prior","agent":false,"settings":cfg,"text":question}),
+            &AtomicBool::new(false), &mut |_,_|{}, &mut |_|false,
+            Some(&mut |_,_| Ok(json!({"content":"У меня нет доступа к командной строке. Откройте терминал и введите lscpu."})))
+        ).unwrap();
+        "сам сделай у тебя есть тулы"
+    } else {
+        question
+    };
+    let (tx, rx) = mpsc::channel();
+    s.api(
+        "send_message",
+        json!({"id":id,"run_id":"cpu-question","settings":cfg,"text":text}),
+        Arc::new(move |e| tx.send(e).unwrap()),
+    )
+    .unwrap();
+    let mut approved = false;
+    let mut found = false;
+    let mut sent = 0;
+    let mut answer = String::new();
+    let expected = crate::hardware::snapshot()["cpu_name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(360)).unwrap();
+        let p = &event["payload"];
+        match event["kind"].as_str().unwrap() {
+            "tools.selected" if p["sent"] == true => {
+                sent = p["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["available"] == true)
+                    .count();
+                eprintln!("{preset}: sent {sent}");
+            }
+            "tool.requested" if p["auto"] != true => {
+                let cmd = p["arguments"]["command"].as_str().unwrap_or("");
+                let allow = !approved
+                    && p["name"] == "run_bash"
+                    && matches!(
+                        cmd,
+                        "grep -m1 'model name' /proc/cpuinfo"
+                            | "grep -m1 \"model name\" /proc/cpuinfo"
+                    );
+                eprintln!("{} {cmd:?} allow={allow}", p["name"]);
+                approved |= allow;
+                call(
+                    &s,
+                    "decide_tool",
+                    json!({"run_id":"cpu-question","call_id":p["call_id"],"allow":allow}),
+                )
+                .unwrap();
+            }
+            "question.requested" => {
+                call(&s, "cancel_run", json!({"run_id":"cpu-question"})).unwrap();
+            }
+            "tool.result" => {
+                let text = p["text"].as_str().unwrap_or_default();
+                eprintln!(
+                    "result {} {}",
+                    p["status"],
+                    text.chars().take(180).collect::<String>()
+                );
+                found |= p["status"] == "ok" && text.contains(&expected);
+                answer.clear();
+            }
+            "message.delta" => answer.push_str(p["text"].as_str().unwrap_or("")),
+            "run.finished" => {
+                eprintln!("answer {answer}");
+                assert_eq!(p["status"], "completed", "{p}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    s.reset(true);
+    assert_eq!(sent, 15);
+    assert!(!answer.trim().is_empty());
+    if let Some(model) = expected
+        .split_whitespace()
+        .find(|word| word.chars().filter(char::is_ascii_digit).count() >= 3)
+    {
+        assert!(
+            answer.to_uppercase().contains(&model.to_uppercase()),
+            "incorrect model in reply: {answer}"
+        );
+    }
+    assert!(
+        approved && found,
+        "expected a genuine approved call returning {expected}"
+    );
+    let saved = call(&s, "read_chat", json!({"id":id})).unwrap();
+    assert!(saved["messages"].as_array().unwrap().iter().any(
+        |m| m["role"] == "tool" && m["content"].as_str().is_some_and(|t| t.contains(&expected))
+    ));
+}
+
+#[path = "project_read_tests.rs"]
+mod project_read_tests;

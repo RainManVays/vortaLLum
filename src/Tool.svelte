@@ -1,7 +1,7 @@
 <script lang="ts">
   import { CheckCircle2, FilePenLine, FileText, ShieldCheck, XCircle, LoaderCircle } from 'lucide-svelte'
   import type { T } from './help'
-  import { visible, statusLabel } from './toolInfo.svelte'
+  import { fileResultLabel, visible, statusLabel } from './toolInfo.svelte'
 
   let {
     t,
@@ -41,7 +41,7 @@
       : [],
   )
   let lines = $derived(diff?.split('\n') ?? [])
-  const label = $derived(statusLabel(t, status))
+  const label = $derived(fileResultLabel(t, name, status, result) ?? statusLabel(t, status))
 </script>
 
 <div class="panel tool" class:pending>
@@ -50,7 +50,7 @@
       <span class="row">
         {#if diff}<FilePenLine />{:else}<FileText />{/if}
         <strong>{name}</strong><span class="mono grow">{visible(args?.path)}</span>
-        <span class="row sub" class:good={ok || pending}>
+        <span class="row sub" class:good={ok || pending} class:failed={status === 'error'}>
           {#if pending}<ShieldCheck />{:else if busy}<LoaderCircle class="spin" />{:else if ok}<CheckCircle2
             />{:else}<XCircle />{/if}
           {label}
@@ -149,6 +149,9 @@
   .good,
   .plus {
     color: var(--accent-text);
+  }
+  .failed {
+    color: var(--warn-text);
   }
   .plus {
     background: var(--accent-bg);
