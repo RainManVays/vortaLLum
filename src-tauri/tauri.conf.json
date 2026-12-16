@@ -1,0 +1,11 @@
+{
+  "productName": "vortaLLum",
+  "version": "../package.json",
+  "identifier": "io.github.rainmanvays.vortallum",
+  "build": {"frontendDist": "../dist"},
+  "app": {
+    "windows": [{"title":"vortaLLum","width":1180,"height":760,"minWidth":820,"minHeight":520,"center":true,"dragDropEnabled":true}],
+    "security": {"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-src 'none'"}
+  },
+  "bundle":{"active":false,"icon":["icons/icon.png"]}
+}

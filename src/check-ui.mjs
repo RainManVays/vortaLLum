@@ -1,0 +1,1111 @@
+/** Browser checks with synthetic IPC only. Run after npm run build. */
+import { chromium } from 'playwright-core'
+import { readFile, writeFile } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { extname } from 'node:path'
+
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' })
+try {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 760 }, locale: 'ru-RU' })
+  const errors = []
+  page.setDefaultTimeout(5000)
+  page.on('pageerror', (e) => {
+    errors.push(e)
+    console.error(e)
+  })
+  page.on('console', (e) => {
+    if (e.type() === 'error') console.error(e.text())
+  })
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    assert.equal(url.host, 'ui.local')
+    const file = url.pathname === '/' ? '/index.html' : url.pathname
+    await route.fulfill({
+      body: await readFile('dist' + file),
+      contentType: {
+        '.css': 'text/css',
+        '.html': 'text/html',
+        '.js': 'application/javascript',
+        '.png': 'image/png',
+      }[extname(file)],
+    })
+  })
+  const fixture = (await readFile('fixtures/events.jsonl', 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  await page.addInitScript((events) => {
+    const tool_names = [
+      'read_file',
+      'read_multiple_files',
+      'directory_tree',
+      'glob',
+      'search_content',
+      'write_file',
+      'replace_in_file',
+      'apply_changes',
+      'todowrite',
+      'ask_user_question',
+      'run_bash',
+      'run_python',
+      'fetch_url',
+      'web_search',
+      'download_file',
+    ]
+    const settings = {
+      tools: tool_names.slice(0, 10),
+      top_k: null,
+      top_p: null,
+      min_p: null,
+      presence_penalty: null,
+      repeat_penalty: null,
+      seed: null,
+      preset: 'qwen2.5-1.5b-instruct-q8',
+      engine: 'native',
+      mode: 'cpu',
+      context: 8192,
+      threads: 16,
+      threads_auto: true,
+      gpu_id: null,
+      temperature: 0.7,
+      max_tokens: 1024,
+      agent: false,
+      workspace: null,
+      locale: 'system',
+      theme: 'system',
+      chat_font_size: 15,
+      ui_font_size: 14,
+      models_root: '/models',
+      system: '',
+      policy: 'ask_each',
+      thinking: false,
+      idle_seconds: 900,
+      gpu_layers: null,
+      gpu_expert_mib: null,
+      ram_expert_mib: null,
+      moe_stream: false,
+      vram_target_mib: 10240,
+      reserve_mib: 384,
+    }
+    const models = [settings.preset, 'qwen3.5-0.8b-q8', 'qwen3.5-14b-a3b-reap-q4'].map((id) => ({
+      id,
+      name: id,
+      bytes: 1894532128,
+      path: '/models/' + 'многоуровневый каталог/'.repeat(5) + id + '.gguf',
+      context: 32768,
+      architecture: 'qwen2',
+      recommended:
+        id === settings.preset
+          ? { context: 32768 }
+          : id === 'qwen3.5-0.8b-q8'
+            ? { context: 16384, temperature: 0.6 }
+            : {},
+      context_train: 32768,
+      available: true,
+      parts: 1,
+    }))
+    const { agent, preset, workspace, policy, ...common } = settings
+    let profiles = { common, prompts: [], overrides: {}, revision: 0 }
+    const chat = {
+      settings: { ...settings, ...models[0].recommended },
+      id: 's1',
+      title: 'Новый диалог',
+      draft: '',
+      messages: [],
+      attachments: [],
+      updated_at: Date.now() / 1000,
+    }
+    const status = (window.mockStatus = { state: 'empty' })
+    let wizard =
+      location.search === '?setup'
+        ? {
+            checked: 0,
+            settings,
+            paths: { native: { cpu: '/test/llama-server' } },
+            server: null,
+            models: [],
+            hw: null,
+            estimate: null,
+            probe: null,
+            complete: false,
+            error: null,
+          }
+        : null
+    let queued
+    function settle(run_id, ok) {
+      if (!queued) return false
+      if (run_id !== queued.after_run_id) throw Error('Wrong settings owner')
+      if (ok) {
+        profiles = queued.profiles
+        profiles.revision++
+        chat.settings = queued.settings
+        window.savedProfiles = profiles
+      }
+      window.stream({
+        payload: {
+          ...events[5],
+          seq: 7,
+          run_id,
+          kind: ok ? 'settings.applied' : 'settings.failed',
+          payload: ok ? structuredClone({ chat, profiles }) : { error: 'cancelled' },
+        },
+      })
+      queued = undefined
+      window.stream({
+        payload: { ...events[6], seq: 8, run_id, payload: { status: ok ? 'completed' : 'cancelled' } },
+      })
+      return true
+    }
+    let handler
+    const listeners = new Map()
+    let lastId = 0
+    window.dropFiles = (paths) => {
+      for (const listener of listeners.values())
+        if (listener.event === 'tauri://drag-drop') listener.handler({ payload: { paths } })
+    }
+    let attachmentId = 0
+    window.selectedFiles = []
+    function send(index, run_id, extra = {}) {
+      window.stream({
+        payload: { ...events[index], run_id, payload: { ...events[index].payload, ...extra } },
+      })
+    }
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (fn) => {
+        handler = fn
+        return 1
+      },
+      async invoke(cmd, { op, args, event, eventId }) {
+        if (cmd === 'plugin:event|unlisten') return listeners.delete(eventId)
+        if (cmd === 'plugin:event|listen') {
+          if (event === 'vortallum') window.stream = handler
+          listeners.set(++lastId, { event, handler })
+          return lastId
+        }
+        switch (op) {
+          case 'last_working_profile':
+            return {
+              engine: 'native',
+              mode: 'cpu',
+              context: 4096,
+              preset: settings.preset,
+              models_root: settings.models_root,
+            }
+          case 'setup_finish':
+            if (wizard.checked !== 4) throw Error('setup_incomplete')
+            wizard = null
+            return {}
+          case 'setup_save':
+          case 'setup_check': {
+            const step = args.step
+            if (step > wizard.checked + 1) throw Error('setup_order')
+            wizard = { ...wizard, ...args, error: null }
+            if (step === 1) wizard.hw = await window.__TAURI_INTERNALS__.invoke('api', { op: 'hardware' })
+            if (step === 2) {
+              wizard.probe = { cpu: true, auto: false, hybrid: false, version: '1', gpu_ids: [] }
+              wizard.server = '/test/llama-server'
+            }
+            if (step === 3) wizard.models = models
+            if (step === 4)
+              wizard.estimate = await window.__TAURI_INTERNALS__.invoke('api', { op: 'estimate_memory' })
+            if (step) wizard.checked = step
+            return structuredClone(wizard)
+          }
+          case 'bootstrap':
+            if (wizard) return { setup: structuredClone(wizard) }
+            return structuredClone({
+              chat,
+              chats: [chat],
+              defaults: settings,
+              models,
+              status,
+              profiles,
+              tool_names,
+            })
+          case 'status':
+            return status
+          case 'help_me':
+            window.helpRequest = args
+            return { answer: 'Проверка помощи прошла.' }
+          case 'log_path':
+            return '/test/logs'
+          case 'hardware':
+            return {
+              cpu_name: 'Test CPU',
+              logical_cpus: 16,
+              physical_cores: 8,
+              ram_available_mib: 8192,
+              ram_total_mib: 16384,
+              gpu_telemetry: true,
+              gpus: [{ name: 'Test GPU', cuda: true, id: 'GPU-1', total_mib: 16384, free_mib: 11000 }],
+            }
+          case 'estimate_memory':
+            return {
+              weights_mib: 1800,
+              context_mib: 1024,
+              buffers_mib: 512,
+              ram_mib: 3336,
+              vram_mib: 0,
+              warnings: [],
+              errors: [],
+            }
+          case 'scan_skills':
+            return {
+              suggested: ['/local/skills'],
+              missing: [],
+              truncated: false,
+              items: args.roots.map((root) => ({
+                path: root + '/test/SKILL.md',
+                name: 'Review',
+                description: 'Example',
+              })),
+            }
+          case 'tool_diagnostics': {
+            const cfg = args.settings
+            const tools = [...tool_names, ...(args.tools_catalog ?? []).map((t) => t.name)].map((name) => {
+              const runner = args.tools_catalog?.find((t) => t.name === name)?.runner
+              const workspace = !['web_search', 'fetch_url', 'todowrite', 'ask_user_question'].includes(name)
+              const selected = cfg.tools.includes(name)
+              const reasons = []
+              if (!cfg.agent) reasons.push('agent_off')
+              if (!selected) reasons.push('not_selected')
+              if (workspace && !cfg.workspace && cfg.engine !== 'demo') reasons.push('workspace_required')
+              return {
+                name,
+                selected,
+                runner,
+                workspace,
+                permission: 'allow_once',
+                reasons,
+                available: !reasons.length,
+                network: false,
+                limits: {},
+                schema: {
+                  function: { name, description: name, parameters: { properties: {}, required: [] } },
+                },
+              }
+            })
+            return { tools, sandbox: true }
+          }
+          case 'scan_models':
+            return models
+          case 'list_chats':
+            return structuredClone([chat])
+          case 'read_chat':
+            return structuredClone(chat)
+          case 'create_chat':
+            chat.id = 's2'
+            chat.messages = []
+            chat.draft = ''
+            return structuredClone(chat)
+          case 'edit_chat':
+            Object.assign(chat, JSON.parse(JSON.stringify(args.patch)))
+            return structuredClone(chat)
+          case 'save_profiles': {
+            if (args.profiles.revision !== profiles.revision) throw Error('profile_conflict')
+            if (args.after_run_id) {
+              if (queued) throw Error('busy')
+              queued = JSON.parse(JSON.stringify(args))
+              return { deferred: true, run_id: queued.after_run_id, revision: profiles.revision }
+            }
+            profiles = JSON.parse(JSON.stringify(args.profiles))
+            profiles.revision++
+            const id = args.settings.preset
+            const model = models.find((m) => m.id === id)
+            const effective = {
+              ...args.settings,
+              ...profiles.common,
+              ...model.recommended,
+              ...profiles.overrides[id],
+            }
+            for (const k of Object.keys(effective)) {
+              if (JSON.stringify(args.settings[k]) !== JSON.stringify(effective[k]))
+                throw Error('inconsistent setting ' + k)
+            }
+            chat.settings = JSON.parse(JSON.stringify(effective))
+            window.savedProfiles = profiles
+            return structuredClone({ chat, profiles })
+          }
+          case 'preview_import':
+          case 'import_history': {
+            if (args.path !== '/tmp/chat.json' || (op === 'import_history' && args.hash !== 'checked'))
+              throw Error('unreviewed import')
+            return {
+              hash: 'checked',
+              total: 1,
+              duplicates: 0,
+              imported: 1,
+              skipped: 0,
+              unsupported: [],
+              ids: op === 'import_history' ? ['s1'] : [],
+            }
+          }
+          case 'preview_export':
+          case 'export_chat': {
+            if (
+              args.id !== chat.id ||
+              args.format !== 'json' ||
+              (op === 'export_chat' && args.preview.hash !== 'reviewed')
+            )
+              throw Error('unreviewed export')
+            return { hash: 'reviewed', path: args.path, bytes: 3945, exists: true, previous: 'old' }
+          }
+          case 'pick_attachments':
+            return window.selectedFiles
+          case 'pick_folder':
+            if (args.purpose !== 'attachments') throw Error('wrong folder purpose')
+            return '/workspace'
+          case 'preview_attachments': {
+            const files = [],
+              skipped = []
+            let truncated = false
+            function add(path, from_folder) {
+              if (files.some((f) => f.path === path)) {
+                skipped.push({ path, reason: 'duplicate' })
+                return
+              }
+              files.push({
+                path,
+                name: path.split('/').at(-1),
+                bytes: 500,
+                hash: 'test-' + path,
+                mime: path.endsWith('.png') ? 'image/png' : 'text/plain',
+                from_folder,
+              })
+            }
+            for (const raw of args.paths) {
+              const path = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+              if (path === '/workspace') {
+                truncated = true
+                for (let n = 0; n < 500; n++) add('/workspace/' + n + '.txt', true)
+                skipped.push({ path: '/workspace/.env', reason: 'hidden' })
+              } else add(path, false)
+            }
+            return { files, skipped, truncated }
+          }
+          case 'stage_attachment':
+            if (args.id !== chat.id || args.files.length > 16) throw Error('wrong attachments')
+            for (const file of args.files) {
+              if (file.hash !== 'test-' + file.path) throw Error('stale preview')
+              const { name, bytes, mime } = file
+              chat.attachments.push({ id: 'a' + ++attachmentId, name, bytes, mime })
+            }
+            return structuredClone(chat.attachments)
+          case 'remove_attachment':
+            if (args.id !== chat.id || !chat.attachments.some((a) => a.id === args.attachment_id))
+              throw Error('wrong attachment')
+            chat.attachments = chat.attachments.filter((a) => a.id !== args.attachment_id)
+            return structuredClone(chat.attachments)
+          case 'send_message':
+            if (chat.attachments.some((a) => a.mime.startsWith('image/'))) throw Error('vision blocked')
+            if (
+              chat.attachments.length &&
+              JSON.stringify(args.attachment_ids) !== JSON.stringify(chat.attachments.map((a) => a.id))
+            )
+              throw Error('missing attachment IDs')
+            window.sent = chat.attachments.map((a) => a.name)
+            chat.messages.push({ role: 'user', content: args.text, attachments: chat.attachments })
+            chat.attachments = []
+            chat.draft = ''
+            send(0, args.run_id)
+            window.usage = (total_tokens) =>
+              window.stream({
+                payload: {
+                  ...events[1],
+                  run_id: args.run_id,
+                  seq: ++window.seq,
+                  kind: 'usage.updated',
+                  payload: { total_tokens: 60000, calls: [{ total_tokens }] },
+                },
+              })
+            window.seq = 2
+            if (args.text === 'Overflow') {
+              chat.draft = args.text
+              send(6, args.run_id, { status: 'failed', error: 'context_full: 8700 + 1024 > 8192' })
+              return { run_id: args.run_id }
+            }
+            if (args.text === 'Test question') {
+              window.stream({
+                payload: {
+                  ...events[1],
+                  run_id: args.run_id,
+                  kind: 'question.requested',
+                  payload: { call_id: 'test', question: 'Which file?', options: ['README', 'SPEC'] },
+                },
+              })
+              return { run_id: args.run_id }
+            }
+            send(1, args.run_id, { diff: '@@ -1 +1 @@\n-42\n+43' })
+            return { run_id: args.run_id }
+          case 'answer_question':
+            if (args.call_id !== 'test' || args.answer !== 'SPEC') throw Error('wrong answer')
+            window.stream({
+              payload: {
+                ...events[2],
+                run_id: args.run_id,
+                kind: 'question.answered',
+                payload: { call_id: 'test', answer: args.answer },
+              },
+            })
+            chat.messages.push({ role: 'assistant', content: 'Question answered' })
+            send(6, args.run_id)
+            return
+          case 'cancel_run':
+            if (!settle(args.run_id, false)) send(6, args.run_id, { status: 'cancelled' })
+            return
+          case 'decide_tool':
+            send(2, args.run_id, { decision: args.allow ? 'allow_once' : 'deny' })
+            send(3, args.run_id, { status: args.allow ? 'ok' : 'denied' })
+            send(4, args.run_id)
+            send(5, args.run_id)
+            chat.messages.push({
+              role: 'assistant',
+              usage: {
+                budget: { window: 8192, input: 120, reserve: 1024, remaining: 7048, omitted: 2 },
+                prompt_tokens: 120,
+                cache_n: 20,
+                prompt_n: 100,
+                completion_tokens: 10,
+                total_tokens: 130,
+                prompt_ms: 500,
+                prompt_per_second: 200,
+                prompt_per_token_ms: 5,
+                predicted_ms: 250,
+                predicted_per_second: 36,
+                predicted_per_token_ms: 27.78,
+                ttft_ms: 510,
+              },
+              content: args.allow
+                ? 'В файле 42.\n\n```js\nalert(0)\n```\n![image](https://external.test/a.png) <img src=x>'
+                : 'Отклонено.',
+            })
+            if (!settle(args.run_id, true)) send(6, args.run_id)
+            return
+          default:
+            throw Error(op)
+        }
+      },
+    }
+  }, fixture)
+  const click = (name) => page.getByRole('button', { name, exact: true }).first().click()
+  const capture = async (name) => {
+    if (process.env.SCREENSHOTS)
+      await page.screenshot({ path: process.env.SCREENSHOTS + '/' + name + '.png' })
+  }
+  async function checkWidths(name) {
+    for (const width of [430, 546, 786, 820]) {
+      await page.setViewportSize({ width, height: 560 })
+      const overflow = await page.evaluate(() =>
+        ['.profile', '.model-detail', 'footer'].filter((s) => {
+          const el = document.querySelector(s)
+          return !el || el.clientWidth + 1 < el.scrollWidth
+        }),
+      )
+      if (width === 546) await capture(name + '-' + width)
+      assert.deepEqual(overflow, [], name + ' · ' + width + ' · ' + overflow)
+    }
+    await page.setViewportSize({ width: 1180, height: 760 })
+  }
+  await page.goto('https://ui.local/?setup')
+  const wizard = page.getByRole('dialog', { name: 'Первый запуск' })
+  await wizard.waitFor()
+  for (const key of ['Escape', 'Alt+Home', 'Control+,']) await page.keyboard.press(key)
+  await page.mouse.click(1, 1)
+  assert.ok(await wizard.isVisible())
+  assert.equal(await page.locator('.brand').count(), 0)
+  for (let i = 1; i <= 4; i++) {
+    await wizard.getByText('Шаг ' + i + ' из 4').waitFor()
+    const label = i === 4 ? 'Запустить vortaLLum' : 'Далее'
+    assert.ok(await wizard.getByRole('button', { name: label }).isDisabled())
+    await click('Проверить')
+    await wizard.getByRole('button', { name: label }).evaluate((el) => el.scrollIntoView())
+    await capture('setup-' + i)
+    await click(label)
+  }
+  await page.getByText('Чем могу помочь?').waitFor()
+  await page.evaluate(() => Object.assign(window.mockStatus, { state: 'error', error: 'out_of_memory' }))
+  await page.getByRole('button', { name: /Вернуть рабочий профиль/ }).click()
+  assert.equal(
+    await page.getByRole('spinbutton', { name: 'Размер контекста', exact: true }).inputValue(),
+    '4096',
+  )
+  await capture('recovered')
+  await page.goto('https://ui.local/')
+  await page.getByText('Чем могу помочь?').waitFor()
+  await capture('home')
+  const contextLine = page.locator('.status .context')
+  const contextText = async () => (await contextLine.innerText()).replace(/\s/g, '')
+  assert.equal(await contextText(), 'Контекст0/32768')
+  assert.equal(
+    await page
+      .locator('.lead')
+      .getByText(/Контекст/)
+      .count(),
+    0,
+  )
+  await contextLine.click()
+  await page.getByRole('spinbutton', { name: 'Размер контекста' }).waitFor()
+  await click('vortaLLum')
+  await click('Переименовать')
+  const logoBox = await page.locator('.brand').boundingBox()
+  const modalLogo = () => page.mouse.click(logoBox.x + 12, logoBox.y + 15)
+  await modalLogo()
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  await click('Импорт и экспорт')
+  const historyModal = page.getByRole('dialog', { name: 'Импорт и экспорт' })
+  await page.evaluate(() => window.dropFiles(['/tmp/chat.json']))
+  await click('Предпросмотр')
+  await historyModal.getByText('Диалог готов к импорту').waitFor()
+  await capture('import-preview')
+  await click('Импортировать')
+  await historyModal.getByText('Диалог импортирован').waitFor()
+  await click('Готово')
+  await click('Импорт и экспорт')
+  await click('Экспорт JSON')
+  await historyModal.getByRole('textbox').fill('/tmp/saved.json')
+  await click('Предпросмотр')
+  await historyModal.getByText(/Файл существует/).waitFor()
+  await capture('export-preview')
+  await click('Перезаписать')
+  await historyModal.getByText(/Сохранено/).waitFor()
+  await click('Готово')
+  await click('Настройки')
+  const helper = page.getByRole('button', { name: 'Help Me', exact: true })
+  assert.ok(await helper.isDisabled())
+  await click('Руководство')
+  await page
+    .getByRole('dialog', { name: 'Руководство' })
+    .getByText(/Контекст/)
+    .first()
+    .waitFor()
+  await page.keyboard.press('Escape')
+  await click('Журналы')
+  const level = page.getByRole('combobox', { name: 'Уровень журнала' })
+  await level.selectOption('trace')
+  await page.keyboard.press('Escape')
+  assert.equal(await level.inputValue(), 'info')
+  await level.selectOption('trace')
+  await click('Включить TRACE')
+  assert.equal(await level.inputValue(), 'trace')
+  await capture('logs')
+  await level.selectOption('off')
+  await page.evaluate(() =>
+    Object.assign(window.mockStatus, {
+      state: 'ready',
+      preset: 'qwen2.5-1.5b-instruct-q8',
+      engine: 'native',
+      n_ctx: 8192,
+    }),
+  )
+  await click('Help Me')
+  const helpDialog = page.getByRole('dialog', { name: 'Help Me' })
+  await helpDialog.locator('textarea').fill('Как включить TRACE?')
+  await click('Спросить')
+  await helpDialog.getByText('Проверка помощи прошла.').waitFor()
+  const q = await page.evaluate(() => window.helpRequest)
+  assert.equal(q.section, 'logging')
+  assert.ok(q.guide.includes('TRACE'))
+  await capture('help-me')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window.mockStatus.state = 'empty'))
+  await click('Контекст и ответ')
+  const field = (name) => page.getByRole('spinbutton', { name, exact: true })
+  const ctx = field('Размер контекста')
+  const temp = field('Температура')
+  const preset = page.getByRole('combobox', { name: 'Модель', exact: true })
+  assert.equal(await ctx.inputValue(), '32768')
+  await click('Общие')
+  assert.equal(await ctx.inputValue(), '8192')
+  await ctx.fill('4096')
+  await temp.fill('0.2')
+  await click('Для модели')
+  assert.equal(await ctx.inputValue(), '32768')
+  assert.equal(await temp.inputValue(), '0.2')
+  await ctx.fill('8192')
+  await page.locator('.plan summary').click()
+  const planned = await page.locator('.plan').innerText()
+  assert.match(planned, /Размер контекста/)
+  assert.match(planned, /Температура/)
+  await page.locator('.plan summary').click()
+  await capture('context')
+  await checkWidths('context')
+  await preset.selectOption('qwen3.5-0.8b-q8')
+  assert.equal(await ctx.inputValue(), '16384')
+  assert.equal(await temp.inputValue(), '0.6')
+  assert.equal(await page.getByRole('button', { name: '64K', exact: true }).isDisabled(), true)
+  await ctx.fill('40960')
+  assert.equal(await page.getByRole('button', { name: 'Сохранить', exact: true }).isDisabled(), true)
+  await click('Сбросить · Размер контекста')
+  assert.equal(await ctx.inputValue(), '16384')
+  await preset.selectOption('qwen3.5-14b-a3b-reap-q4')
+  assert.equal(await ctx.inputValue(), '4096')
+  await preset.selectOption('qwen2.5-1.5b-instruct-q8')
+  assert.equal(await ctx.inputValue(), '8192')
+  await click('Промпты')
+  const instruction = page.getByRole('textbox', { name: 'Системная инструкция' })
+  await instruction.fill('Сохраняй форматирование')
+  await page.getByRole('textbox', { name: 'Имя промпта' }).fill('Редактор')
+  await click('Сохранить в библиотеку')
+  await instruction.fill('Пиши кратко')
+  await click('Обновить')
+  await instruction.fill('Другая инструкция')
+  assert.equal(await page.locator('.library .preview').innerText(), 'Пиши кратко')
+  await click('Применить')
+  assert.equal(await instruction.inputValue(), 'Пиши кратко')
+  await capture('prompts')
+  await checkWidths('prompts')
+  await click('Агент и доступ')
+  const langs = page.getByRole('checkbox', { name: 'glob' })
+  await langs.uncheck()
+  await capture('tools')
+  for (const name of ['run_bash', 'run_python', 'fetch_url', 'web_search', 'download_file']) {
+    assert.equal(await page.getByRole('checkbox', { name }).isChecked(), false)
+  }
+  await page.getByRole('checkbox', { name: 'web_search' }).check()
+  await capture('network-tools')
+  await checkWidths('tools')
+  await click('Добавить инструмент')
+  const toolForm = page.locator('dialog[open]')
+  await toolForm.getByRole('textbox', { name: 'Имя инструмента', exact: true }).fill('custom_cpu')
+  await toolForm.getByRole('textbox', { name: 'Описание', exact: true }).fill('Потоки CPU')
+  await toolForm.getByRole('textbox', { name: 'Код', exact: true }).fill('nproc')
+  await click('Добавить')
+  const custom = page.getByRole('checkbox', { name: 'custom_cpu' })
+  assert(!(await custom.isChecked()))
+  await custom.check()
+  await click('Карточка · custom_cpu')
+  await capture('custom-tool')
+  await click('Удалить инструмент')
+  await toolForm.getByRole('button', { name: 'Удалить', exact: true }).click()
+  assert.equal(await custom.count(), 0)
+  await click('Скиллы')
+  await click('/local/skills')
+  const skill = page.getByRole('checkbox', { name: 'Review' })
+  await skill.check()
+  await capture('skills')
+  await click('Отключить найденные')
+  assert(!(await skill.isChecked()))
+  await click('Подключить найденные')
+  assert(await skill.isChecked())
+  await checkWidths('skills')
+  await click('Сохранить')
+  await page.getByText('Чем могу помочь?').waitFor()
+  const profiles = await page.evaluate(() => window.savedProfiles)
+  assert.deepEqual(profiles.skills.enabled, ['/local/skills/test/SKILL.md'])
+  const own = profiles.overrides['qwen2.5-1.5b-instruct-q8']
+  assert.equal(own.context, 8192)
+  assert.equal(own.system, 'Пиши кратко')
+  assert.equal(own.tools.includes('glob'), false)
+  assert.equal(own.tools.includes('web_search'), true)
+  assert.equal(profiles.common.tools.includes('web_search'), false)
+  assert.equal(profiles.common.tools.includes('glob'), true)
+  assert.equal(profiles.prompts[0].name, 'Редактор')
+  assert.equal(profiles.prompts[0].text, 'Пиши кратко')
+  assert.deepEqual(Object.keys(profiles.overrides), ['qwen2.5-1.5b-instruct-q8'])
+  await click('Настройки')
+  await ctx.fill('2048')
+  await click('Отмена')
+  await click('Настройки')
+  assert.equal(await ctx.inputValue(), '8192')
+  await click('Отмена')
+  const composer = page.getByRole('textbox', { name: 'Сообщение' })
+  await composer.fill('Тема')
+  await page.getByRole('combobox', { name: 'Вставить промпт' }).selectOption({ label: 'Редактор' })
+  assert.equal(await composer.inputValue(), 'Тема\nПиши кратко')
+  await composer.fill('')
+  await click('Промпты')
+  assert.equal(await instruction.inputValue(), 'Пиши кратко')
+  await click('Отмена')
+  await click('Настройки')
+  await preset.selectOption('qwen3.5-0.8b-q8')
+  await temp.fill('0.45')
+  await click('Сохранить')
+  await page.getByText('Чем могу помочь?').waitFor()
+  assert.match(await page.locator('.top .model').innerText(), /1.5B/)
+  assert.equal(await page.evaluate(() => window.savedProfiles.overrides['qwen3.5-0.8b-q8'].temperature), 0.45)
+  await click('Модели')
+  const sidebar = await page.locator('.list button').allInnerTexts()
+  for (const [i, n] of [8192, 16384, 4096].entries())
+    assert.ok(sidebar[i].includes('Контекст ' + n), sidebar[i])
+  const threads = field('Потоки CPU')
+  await threads.fill('4')
+  await click('Авто · 16')
+  assert.equal(await threads.inputValue(), '16')
+  await click('BigMoeOnEdge')
+  await click('Гибрид')
+  const budget = field('Цель VRAM')
+  await page.waitForFunction(() => document.querySelector('input[max="16384"]'))
+  assert.equal(await budget.getAttribute('max'), '16384')
+  await capture('models')
+  await checkWidths('models')
+  await click('Демо')
+  await click('Выбрать для чата')
+  await capture('saved')
+  await click('Настройки')
+  assert.deepEqual(
+    (await page.locator('.profile aside button').allInnerTexts()).map((s) => s.trim()),
+    [
+      'Контекст и ответ',
+      'Промпты',
+      'Папка моделей',
+      'Движок и память',
+      'Агент и доступ',
+      'Скиллы',
+      'Внешний вид',
+      'Диагностика',
+      'Журналы',
+      'О приложении',
+    ],
+  )
+  await click('Отмена')
+  const font = (selector) =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate((el) => getComputedStyle(el).fontSize)
+  const chatSize = page.getByRole('slider', { name: 'Шрифт чата', exact: true })
+  const uiSize = page.getByRole('slider', { name: 'Шрифт интерфейса', exact: true })
+  await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
+  await click('Настройки')
+  await click('Внешний вид')
+  await chatSize.press('End')
+  assert.equal(await font('.sample div'), '26px')
+  assert.equal(await font('body'), '14px')
+  await uiSize.press('End')
+  assert.equal(await font('body'), '20px')
+  await uiSize.press('F1')
+  const help = page.locator('dialog[open][data-help]')
+  await help.waitFor()
+  await help.locator('h2').click()
+  assert(await help.isVisible())
+  await page.mouse.click(30, 130)
+  await help.waitFor({ state: 'hidden' })
+  assert(await uiSize.isVisible())
+  await click('Тёмная')
+  await click('vortaLLum')
+  await click('Остаться')
+  assert.equal(await font('body'), '20px')
+  await uiSize.press('F1')
+  await help.waitFor()
+  await modalLogo()
+  await click('Отбросить изменения')
+  await composer.waitFor()
+  assert.equal(await font('body'), '14px')
+  assert.equal(await font('.composer textarea'), '15px')
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+  await click('Настройки')
+  await click('О приложении')
+  await capture('about')
+  await click('Копировать сведения')
+  await page.getByText('Скопировано').waitFor()
+  const value = await page.evaluate(() => navigator.clipboard.readText())
+  const version = JSON.parse(await readFile('package.json', 'utf8')).version
+  assert(value.includes('vortaLLum ' + version))
+  assert(value.includes('Git '))
+  for (const name of ['LICENSE', 'CHANGELOG.md']) {
+    await click(name)
+    const dialog = page.getByRole('dialog', { name })
+    await dialog.waitFor()
+    assert.equal((await dialog.locator('pre').textContent()).trim(), (await readFile(name, 'utf8')).trim())
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+  }
+  await click('Внешний вид')
+  await chatSize.press('ArrowRight')
+  await uiSize.press('ArrowRight')
+  await capture('appearance')
+  await click('vortaLLum')
+  await page
+    .getByRole('dialog', { name: 'Несохранённые изменения' })
+    .getByRole('button', { name: 'Сохранить', exact: true })
+    .click()
+  await composer.waitFor()
+  assert.equal(await font('body'), '15px')
+  assert.equal(await font('.composer textarea'), '16px')
+  await click('Настройки')
+  await click('Внешний вид')
+  await click('Сбросить · Шрифт чата · 15 px')
+  await click('Сбросить · Шрифт интерфейса · 14 px')
+  await click('Сохранить')
+  await composer.waitFor()
+  // Ctrl+O cancellation leaves both draft text and attachments unchanged.
+  await composer.fill('Только черновик')
+  await page.keyboard.press('Control+o')
+  const preview = page.getByRole('dialog', { name: 'Вложения' })
+  await preview.waitFor({ state: 'hidden' })
+  assert.equal(await composer.inputValue(), 'Только черновик')
+  await page.evaluate(() => (window.selectedFiles = ['/workspace/выбран.txt']))
+  await page.keyboard.press('Control+o')
+  await preview.getByRole('checkbox').waitFor()
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
+  assert.equal(await page.locator('.composer li').count(), 0)
+  await page.evaluate(() => window.dropFiles(Array.from({ length: 17 }, (_, i) => '/tmp/file-' + i)))
+  await preview.getByRole('alert').waitFor()
+  assert.ok(await preview.getByRole('button', { name: 'Прикрепить' }).isDisabled())
+  await page.keyboard.press('Escape')
+  await click('Вложения')
+  await click('Выбрать папку')
+  const choose = preview.getByRole('button', { name: 'Прикрепить' })
+  await preview.getByText(/500 файлов/).waitFor()
+  assert.equal(await preview.locator('input:checked').count(), 0)
+  assert.ok(await choose.isDisabled())
+  await preview.getByRole('checkbox', { name: '/workspace/1.txt', exact: true }).check()
+  await preview.getByRole('searchbox').fill('499.txt')
+  await preview.getByRole('checkbox', { name: '/workspace/499.txt' }).check()
+  await preview.locator('summary').click()
+  await preview.getByText('Скрытый файл').waitFor()
+  await click('Только выбранные · 2')
+  assert.equal(await preview.locator('input:checked').count(), 2)
+  await capture('attachment-folder')
+  await choose.click()
+  assert.equal(await page.locator('.composer li').count(), 2)
+  await click('Убрать · 499.txt')
+  assert.equal(await page.locator('.composer li').count(), 1)
+  await page.evaluate(() => window.dropFiles(['/tmp/схема.png']))
+  await preview.getByRole('checkbox').waitFor()
+  await choose.click()
+  await page.locator('.vision').waitFor()
+  assert.ok(await page.getByRole('button', { name: 'Отправить' }).isDisabled())
+  await composer.press('Enter')
+  assert.equal(await page.evaluate(() => window.sent), undefined)
+  await capture('attachment-image')
+  await click('Убрать · схема.png')
+  // Native paste in the editor is left to the webview. A URI list outside opens a preview.
+  const paste = (el) => {
+    const data = new DataTransfer()
+    data.setData(
+      'text/uri-list',
+      '# comment\r\nfile:///tmp/%D1%8F%20test.txt\r\nfile:///tmp/%D1%8F%20test.txt',
+    )
+    return el.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }),
+    )
+  }
+  assert.ok(await composer.evaluate(paste))
+  assert.equal(await page.locator('body').evaluate(paste), false)
+  await preview.getByRole('checkbox', { name: '/tmp/я test.txt' }).waitFor()
+  await preview.locator('summary').click()
+  await preview.getByText('Повтор').waitFor()
+  await choose.click()
+  await click('Вложения')
+  await click('Ввести пути')
+  await preview.getByRole('textbox').fill('/tmp/данные 2.txt')
+  await click('Проверить')
+  await choose.click()
+  assert.equal(await page.locator('.composer li').count(), 3)
+  await click('Агент')
+  await click('Прочитать файл')
+  await click('Отправить')
+  await page.getByText('Нужно разрешение').waitFor()
+  await capture('permission')
+  assert.ok(await page.getByRole('button', { name: 'Вложения', exact: true }).isDisabled())
+  await page.keyboard.press('Control+o')
+  assert.equal(await preview.isVisible(), false)
+  await click('Разрешить один раз')
+  await page.getByText('В файле 42.').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), ['1.txt', 'я test.txt', 'данные 2.txt'])
+  assert.equal(await page.locator('.composer li').count(), 0)
+  assert.equal(await page.locator('.thread .user li').count(), 3)
+  await page.locator('.copy-code').waitFor()
+  assert.equal(await page.locator('.markdown img').count(), 0)
+  await capture('answer')
+  const stats = page.locator('.token-stats').last()
+  await stats.locator('summary').click()
+  assert.match(await stats.innerText(), /Свободно сверх резерва/)
+  assert.match(await stats.innerText(), /Старые ходы вне окна/)
+  assert.match(await stats.innerText(), /200 ток\/с/)
+  assert.match(await stats.innerText(), /36 ток\/с/)
+  assert.match(await stats.innerText(), /510 мс/)
+  for (const width of [820, 1180, 2126, 3440]) {
+    await page.setViewportSize({ width, height: 840 })
+    await page.waitForFunction((w) => window.innerWidth === w, width)
+    const result = await page.evaluate(() => {
+      const el = (s) => document.querySelector(s)
+      return ['.thread', '.composer', '.lead', '.status', '.feed'].map((s) => [
+        el(s).clientWidth,
+        el(s).scrollWidth,
+      ])
+    })
+    for (const [actual, scroll] of result) assert.ok(scroll <= actual + 1, JSON.stringify({ width, result }))
+    for (const [actual] of result.slice(0, 2))
+      assert.ok(actual >= result[2][0] - 110, JSON.stringify({ width, result }))
+    await capture('tokens-' + width)
+  }
+  await stats.locator('summary').click()
+  await page.setViewportSize({ width: 1180, height: 760 })
+  await click('Настройки')
+  await page.getByRole('spinbutton').first().focus()
+  await page.keyboard.press('F1')
+  await page.locator('dialog[open]').waitFor()
+  await page.keyboard.press('Escape')
+  await click('Внешний вид')
+  await click('Тёмная')
+  await click('English')
+  await capture('settings')
+  await page.setViewportSize({ width: 786, height: 506 })
+  await click('Engine & memory')
+  await capture('scaled')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  await click('Save')
+  await page.setViewportSize({ width: 900, height: 560 })
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Read a file')
+  await click('Send')
+  await capture('narrow')
+  await click('Deny')
+  await page.getByText('Отклонено.').waitFor()
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Test question')
+  await click('Send')
+  await click('SPEC')
+  await capture('question')
+  await click('Answer')
+  await page.getByText('Question answered').waitFor()
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Cancel')
+  await click('Send')
+  await click('Stop')
+  await page.getByText('Stopped').waitFor()
+  const messageBox = page.getByRole('textbox', { name: 'Message', exact: true })
+  await messageBox.fill('Overflow')
+  await click('Send')
+  await click('Continue with a summary')
+  const summary = page.getByRole('textbox', { name: 'Summary', exact: true })
+  assert.match(await summary.inputValue(), /Question answered/)
+  await summary.fill('Short note')
+  await click('Create draft')
+  await page.waitForFunction(() => document.querySelector('.composer textarea').value === 'Short note')
+  await page.setViewportSize({ width: 1180, height: 760 })
+  await page.reload()
+  const sendExample = async () => {
+    await composer.fill('Тест')
+    await click('Отправить')
+    await page.getByText('Нужно разрешение').waitFor()
+  }
+  await sendExample()
+  await click('Настройки')
+  await ctx.fill('8192')
+  await click('Применить после ответа')
+  await page.getByText('Настройки применятся после ответа.').waitFor()
+  assert.equal(await page.evaluate(() => window.savedProfiles), undefined)
+  await click('Разрешить один раз')
+  await page.getByText('Настройки применены.').waitFor()
+  assert.equal(await page.evaluate(() => window.savedProfiles.revision), 1)
+  await sendExample()
+  await click('Настройки')
+  await ctx.fill('4096')
+  await click('Применить после ответа')
+  await click('Остановить')
+  await click('Вернуть черновик')
+  assert.equal(await ctx.inputValue(), '4096')
+  await click('Отмена')
+  assert.equal(await page.evaluate(() => window.savedProfiles.revision), 1)
+  await sendExample()
+  for (const [n, warning] of [
+    [6143, ''],
+    [6144, 'yellow'],
+    [7372, 'yellow'],
+    [7373, 'red'],
+    [8192, 'red'],
+    [120, ''],
+  ]) {
+    await page.evaluate((n) => window.usage(n), n)
+    assert.equal(await contextText(), 'Контекст' + n + '/8192')
+    assert.equal(
+      await contextLine
+        .locator('span')
+        .evaluate((s) =>
+          s.classList.contains('yellow') ? 'yellow' : s.classList.contains('red') ? 'red' : '',
+        ),
+      warning,
+    )
+    if (n === 6144 || n === 7373) await capture('context-' + warning)
+  }
+  // T17: keep physical window size fixed, exercise both CSS viewport and pixel ratio.
+  const cdp = await page.context().newCDPSession(page)
+  for (const theme of ['light', 'dark']) {
+    for (const scale of [1, 1.5]) {
+      const width = Math.floor(1180 / scale),
+        height = Math.floor(760 / scale)
+      await page.reload()
+      await page.emulateMedia({ colorScheme: theme })
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: scale,
+        mobile: false,
+      })
+      await composer.waitFor()
+      const name = 't17-' + theme + '-' + scale + '-'
+      const screen = async (label) => {
+        await page.evaluate(
+          () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+        )
+        if (process.env.SCREENSHOTS) {
+          const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
+          await writeFile(process.env.SCREENSHOTS + '/' + name + label + '.png', Buffer.from(data, 'base64'))
+        }
+        const result = await page.evaluate(() => {
+          const visible = (el) => el.clientWidth && el.getBoundingClientRect().height > 0
+          const find = (sel) => [...document.querySelectorAll(sel)].filter(visible)
+          const overflow = find(
+            '.shell,.top,.lead,.chat,.feed,.toolbar,.profile,.model-detail,.field,.sample,aside,.scope,.body,footer,.status,.segment,.stats,.composer,.thread,article,nav,.banner,.tool,.path',
+          )
+            .filter((el) => el.scrollWidth > el.clientWidth + 2)
+            .map((el) => [el.className, el.clientWidth, el.scrollWidth])
+          const clipped = find('.profile footer button,.brand,.status button,.composer button')
+            .filter((el) => {
+              const b = el.getBoundingClientRect()
+              return b.top < 0 || b.bottom > innerHeight + 1 || b.left < 0 || b.right > innerWidth + 1
+            })
+            .map((el) => el.innerText)
+          return [
+            innerWidth,
+            innerHeight,
+            devicePixelRatio,
+            document.documentElement.dataset.theme,
+            overflow,
+            clipped,
+          ]
+        })
+        assert.deepEqual(
+          result,
+          [width, height, scale, theme, [], []],
+          name + label + ' ' + JSON.stringify(result),
+        )
+      }
+      await page.keyboard.press('Tab')
+      assert(await page.locator('.brand:focus-visible').count())
+      await screen('chat')
+      await page.keyboard.press('Control+Comma')
+      await ctx.waitFor()
+      await ctx.focus()
+      await screen('settings')
+      await page.keyboard.press('Escape')
+      await click('Модели')
+      await screen('models')
+      await page.keyboard.press('Alt+Home')
+      await sendExample()
+      await screen('permission')
+      assert(
+        await page.locator('.tool.pending').evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          const feed = el.closest('.feed').getBoundingClientRect()
+          return box.top >= feed.top - 1 && box.bottom <= feed.bottom + 1
+        }),
+        name + 'permission card',
+      )
+      await click('Остановить')
+      await page.getByText('Остановлено').waitFor()
+      await composer.fill('Overflow')
+      await click('Отправить')
+      await page.getByRole('button', { name: 'Продолжить с резюме' }).waitFor()
+      await screen('error')
+    }
+  }
+  assert.deepEqual(errors, [])
+  console.log(
+    'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, logo, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',
+  )
+} finally {
+  await browser.close()
+}

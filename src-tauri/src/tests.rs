@@ -1,0 +1,552 @@
+use crate::{catalog, service::Service};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::Path,
+    sync::{mpsc, Arc},
+    time::Duration,
+};
+use tempfile::tempdir;
+fn call(s: &Arc<Service>, op: &str, args: Value) -> Value {
+    s.api(op, args, Arc::new(|_| {})).unwrap()
+}
+fn turn(s: &Arc<Service>, chat: &Value, settings: Value, text: &str, action: &str) -> Vec<Value> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::channel();
+    s.api(
+        "send_message",
+        json!({"run_id":id,"id":chat["id"],"settings":settings,"text":text}),
+        Arc::new(move |v| tx.send(v).unwrap()),
+    )
+    .unwrap();
+    let mut trace = vec![];
+    loop {
+        let e = rx.recv_timeout(Duration::from_secs(90)).unwrap();
+        assert_eq!(e["run_id"], id);
+        assert_eq!(e["seq"], trace.len() + 1);
+        let kind = e["kind"].as_str().unwrap();
+        if kind == "question.requested" {
+            let mut response = json!({"run_id":id,"call_id":e["payload"]["call_id"],"answer":"Второй","allow":true});
+            assert!(s
+                .api("decide_tool", response.clone(), Arc::new(|_| {}))
+                .is_err());
+            if action == "cancel" {
+                call(s, "cancel_run", json!({"run_id":id}));
+            } else {
+                if action == "skip" {
+                    response["answer"] = Value::Null;
+                }
+                call(s, "answer_question", response.clone());
+                assert!(s
+                    .api("answer_question", response, Arc::new(|_| {}))
+                    .is_err());
+            }
+        }
+        if kind == "tool.requested" && e["payload"]["auto"] != true {
+            let p = &e["payload"];
+            assert!(s.api("unload_model", json!({}), Arc::new(|_| {})).is_err());
+            if action == "cancel" {
+                call(s, "cancel_run", json!({"run_id":id}));
+            } else {
+                if p["name"] == "replace_in_file" || p["name"] == "write_file" {
+                    assert!(p["diff"].is_string());
+                }
+                let a = json!({"run_id":id,"call_id":p["call_id"],"allow":action=="allow"});
+                call(s, "decide_tool", a.clone());
+                assert!(s.api("decide_tool", a, Arc::new(|_| {})).is_err());
+            }
+        }
+        let done = kind == "run.finished";
+        trace.push(e);
+        if done {
+            break;
+        }
+    }
+    let end = &trace.last().unwrap()["payload"];
+    if action == "cancel" {
+        assert_eq!(end["status"], "cancelled")
+    } else {
+        assert_eq!(end["status"], "completed", "{trace:?}")
+    }
+    trace
+}
+
+#[test]
+fn approval_cancel_and_reopen() {
+    let data = tempdir().unwrap();
+    let dir = data.path().to_owned();
+    let s = Service::open(dir.clone(), dir.clone()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let chat = &init["chat"];
+    let mut settings = chat["settings"].clone();
+    settings["engine"] = json!("demo");
+    settings["agent"] = json!(true);
+    settings["workspace"] = json!(dir);
+    let path = dir.join("пример.txt");
+    fs::write(&path, "42\n").unwrap();
+    for action in ["cancel", "deny", "allow"] {
+        let events = turn(
+            &s,
+            chat,
+            settings.clone(),
+            "Замени 42 на 43 в пример.txt",
+            action,
+        );
+        assert!(events.iter().any(|e| e["kind"] == "tool.requested"));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            if action == "allow" { "43\n" } else { "42\n" }
+        );
+    }
+    call(
+        &s,
+        "edit_chat",
+        json!({"id":chat["id"],"patch":{"draft":"Продолжим"}}),
+    );
+    s.reset(true);
+    drop(s);
+    let s = Service::open(dir.clone(), dir).unwrap();
+    let after = call(&s, "bootstrap", json!({}));
+    assert_eq!(after["chat"]["id"], chat["id"]);
+    assert_eq!(after["chat"]["draft"], "Продолжим");
+    assert_eq!(
+        after["chat"]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"],
+        "Файл пример.txt изменён."
+    );
+    assert_eq!(
+        call(&s, "list_chats", json!({"query":"изменён"}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn split_and_deferred() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    for name in [
+        "пример-00001-of-00002.gguf",
+        "mmproj-test.gguf",
+        "Qwen3.8.gguf",
+    ] {
+        fs::write(base.join(name), b"GGUF\x03\0\0\0").unwrap()
+    }
+    let scan = || catalog::scan(base, base.to_str().unwrap()).unwrap();
+    let list = scan();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["available"], false);
+    fs::write(base.join("пример-00002-of-00002.gguf"), b"GGUF\x03\0\0\0").unwrap();
+    assert_eq!(scan()[0]["available"], true);
+    let mut s = catalog::defaults(base);
+    s["reserve_mib"] = s["vram_target_mib"].clone();
+    assert!(catalog::validate(&s).is_err());
+}
+
+#[test]
+#[ignore = "Live isolated 1.5B Q8 on both servers, GPU required"]
+fn live_agent() {
+    let dir = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let s = Service::open(root, dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let models = init["models"].as_array().unwrap();
+    eprintln!("Presets: {}", models.len());
+    let mut cfg = init["defaults"].clone();
+    cfg["agent"] = json!(true);
+    cfg["workspace"] = json!(dir.path());
+    cfg["temperature"] = json!(0.0);
+    cfg["max_tokens"] = json!(256);
+    cfg["context"] = json!(4096);
+    cfg["gpu_layers"] = json!(12);
+    cfg["preset"] = json!("qwen2.5-1.5b-instruct-q8");
+    let file = dir.path().join("пример.txt");
+    for (name, mode) in [("native", "hybrid"), ("bigmoe", "hybrid")] {
+        cfg["mode"] = json!(mode);
+        cfg["engine"] = json!(name);
+        let chat = call(&s, "create_chat", json!({"settings":cfg}));
+        fs::write(&file, "42\n").unwrap();
+        let trace=turn(&s,&chat,cfg.clone(),"First call read_file on пример.txt. Then use replace_in_file on пример.txt with old_str 42 and new_str 43. After successful replacement, respond only with OK.","allow");
+        let status = s.api("status", json!({}), Arc::new(|_| {})).unwrap();
+        let msgs = call(&s, "read_chat", json!({"id":chat["id"]}));
+        eprintln!("{status} {}", msgs["messages"]);
+        assert!(
+            trace
+                .iter()
+                .filter(|e| e["kind"] == "tool.result" && e["payload"]["status"] == "ok")
+                .count()
+                >= 2
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), "43");
+        let peak = status["peak_vram_mib"].as_u64().unwrap();
+        assert!((1..=10240).contains(&peak));
+    }
+    s.reset(true);
+}
+
+#[test]
+#[ignore = "GPU: explicit Qwen 3.5 REAP 14B and Qwen 2.5 1.5B only"]
+fn live_switch() {
+    let dir = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let s = Service::open(root, dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["mode"] = json!("hybrid");
+    cfg["context"] = json!(4096);
+    cfg["temperature"] = json!(0.0);
+    cfg["max_tokens"] = json!(96);
+    cfg["preset"] = json!("qwen3.5-14b-a3b-reap-q4");
+    let chat = &init["chat"];
+    let mut pid = None;
+    for (name, target, question, expected) in [
+        ("native", 10240, "2 + 2 = ?", "4"),
+        ("native", 6144, "3 + 3 = ?", "6"),
+        ("bigmoe", 10240, "4 + 4 = ?", "8"),
+        ("native", 10240, "5 + 5 = ?", "10"),
+    ] {
+        cfg["engine"] = json!(name);
+        cfg["vram_target_mib"] = json!(target);
+        if name == "bigmoe" {
+            cfg["gpu_layers"] = json!(12);
+            cfg["moe_stream"] = json!(true);
+            cfg["ram_expert_mib"] = json!(2048);
+            cfg["gpu_expert_mib"] = json!(1024);
+        } else if cfg["moe_stream"] == true {
+            cfg["preset"] = json!("qwen2.5-1.5b-instruct-q8");
+        }
+        let trace = turn(
+            &s,
+            chat,
+            cfg.clone(),
+            &format!("Answer only with the number. {question}"),
+            "allow",
+        );
+        let text = trace
+            .iter()
+            .filter(|e| e["kind"] == "message.delta")
+            .map(|e| e["payload"]["text"].as_str().unwrap())
+            .collect::<String>();
+        let status = call(&s, "status", json!({}));
+        eprintln!("{target} {status} {text}");
+        assert_eq!(text.trim(), expected);
+        if let Some(old) = pid {
+            assert!(!Path::new(&format!("/proc/{old}")).exists());
+        }
+        pid = status["pid"].as_u64();
+        assert_eq!(status["engine"], name);
+        assert!(status["peak_vram_mib"].as_u64().unwrap() <= target);
+        if name == "bigmoe" {
+            assert_eq!(status["streaming"], true);
+        }
+    }
+    assert_eq!(
+        call(&s, "read_chat", json!({"id":chat["id"]}))["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    s.reset(true);
+}
+
+#[test]
+fn profiles_across_chats_and_restart() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    fs::create_dir(base.join("seed")).unwrap();
+    let catalog = json!({"root":base,"models":[{"id":"a","context_train":32768}],"presets":[
+        {"id":"one","model_id":"a","context":16384,"reasoning":"on","sampling":{"temp":0.4,"top-p":0.9,"top-k":8,"min-p":0.05,"presence-penalty":1.5}},
+        {"id":"two","model_id":"a","context":32768,"reasoning":"off","sampling":{}}
+    ]});
+    fs::write(base.join("seed/catalog.json"), catalog.to_string()).unwrap();
+    let open = || Service::open(base.into(), base.into()).unwrap();
+    let s = open();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut p = init["profiles"].clone();
+    p["common"]["temperature"] = json!(0.3);
+    p["common"]["theme"] = json!("light");
+    p["overrides"]["one"] = json!({"context":4096,"system":"Привет","tools":["todowrite"]});
+    p["prompts"] = json!([{"id":"template","name":"Начало","text":"Привет"}]);
+    let chat = &init["chat"];
+    let mut local = chat["settings"].clone();
+    local["preset"] = json!("one");
+    local["agent"] = json!(true);
+    let args = json!({"id":chat["id"],"settings":local,"profiles":p});
+    let save = call(&s, "save_profiles", args.clone());
+    let first = &save["chat"]["settings"];
+    assert_eq!(first["context"], 4096);
+    assert_eq!(first["thinking"], true);
+    assert_eq!(first["top_p"], 0.9);
+    assert_eq!(first["temperature"], 0.4);
+    assert_eq!(first["tools"], json!(["todowrite"]));
+    assert_eq!(first["agent"], true);
+    assert_eq!(
+        s.api("save_profiles", args, Arc::new(|_| {})).unwrap_err(),
+        "settings_conflict"
+    );
+    local["preset"] = json!("two");
+    local["agent"] = json!(false);
+    let second = call(&s, "create_chat", json!({"settings":local}));
+    assert_eq!(second["settings"]["context"], 32768);
+    assert_eq!(second["settings"]["temperature"], 0.3);
+    assert_eq!(second["settings"]["system"], "");
+    assert_eq!(second["settings"]["thinking"], false);
+    assert_eq!(second["settings"]["theme"], "light");
+    assert!(second["settings"]["top_p"].is_null());
+    let mut p = save["profiles"].clone();
+    p["overrides"]["one"] = json!({"context":65536});
+    let args = |p: &Value| json!({"id":second["id"],"settings":local,"profiles":p});
+    assert!(s.api("save_profiles", args(&p), Arc::new(|_| {})).is_err());
+    p["overrides"]["one"] = json!({"tools":["unknown"]});
+    assert!(s.api("save_profiles", args(&p), Arc::new(|_| {})).is_err());
+    p["overrides"] = json!({});
+    call(&s, "save_profiles", args(&p));
+    drop(s);
+    let s = open();
+    let after = call(&s, "bootstrap", json!({}));
+    assert_eq!(after["chat"]["id"], second["id"]);
+    assert_eq!(after["profiles"]["prompts"], p["prompts"]);
+    let old = call(&s, "read_chat", json!({"id":chat["id"]}));
+    assert_eq!(old["settings"]["context"], 16384);
+    assert_eq!(old["settings"]["agent"], true);
+    assert_eq!(old["settings"]["system"], "");
+}
+
+#[test]
+fn migrate_chat_settings_once() {
+    let dir = tempdir().unwrap();
+    let s = Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let mut settings = catalog::defaults(dir.path());
+    settings["system"] = json!("Legacy prompt");
+    settings["temperature"] = json!(0.15);
+    settings["locale"] = json!("ru");
+    settings.as_object_mut().unwrap().remove("tools");
+    call(&s, "create_chat", json!({"settings":settings}));
+    let init = call(&s, "bootstrap", json!({}));
+    assert_eq!(init["chat"]["settings"]["temperature"], 0.15);
+    assert_eq!(init["profiles"]["common"]["locale"], "ru");
+    assert_eq!(init["profiles"]["prompts"][0]["text"], "Legacy prompt");
+    assert_eq!(init["chat"]["settings"]["system"], "");
+    assert_eq!(
+        call(&s, "bootstrap", json!({}))["profiles"],
+        init["profiles"]
+    );
+}
+
+#[test]
+fn interactive_question_uses_own_approval_channel() {
+    let dir = tempdir().unwrap();
+    let s = Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["engine"] = json!("demo");
+    cfg["agent"] = json!(true);
+    for action in ["allow", "skip", "cancel"] {
+        let trace = turn(&s, &init["chat"], cfg.clone(), "Задай вопрос", action);
+        assert!(trace.iter().any(|e| e["kind"] == "question.requested"));
+        if action != "cancel" {
+            let answer = trace
+                .iter()
+                .find(|e| e["kind"] == "question.answered")
+                .unwrap();
+            assert_eq!(
+                answer["payload"]["answer"],
+                if action == "skip" {
+                    Value::Null
+                } else {
+                    json!("Второй")
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_guards_paths_size_and_replacement() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::Builder::new().prefix("vorta-").tempdir().unwrap();
+    let base = dir.path();
+    let file = base.join("мой пример.txt");
+    let other = base.join("copy");
+    fs::write(&file, "Содержимое").unwrap();
+    fs::write(base.join(".env"), "secret").unwrap();
+    fs::write(base.join("key.pem"), "secret").unwrap();
+    fs::write(base.join("raw"), [0, 1, 2]).unwrap();
+    symlink(&file, &other).unwrap();
+    let uri = url::Url::from_file_path(&file).unwrap().to_string();
+    let data = crate::files::preview(&json!([
+        uri,
+        file,
+        base,
+        base.join("missing"),
+        "file://evil.invalid/etc/passwd"
+    ]))
+    .unwrap();
+    assert_eq!(data["files"].as_array().unwrap().len(), 1, "{data}");
+    assert_eq!(data["files"][0]["name"], "мой пример.txt");
+    for reason in [
+        "duplicate",
+        "unreadable",
+        "symlink",
+        "hidden",
+        "secret",
+        "unsupported",
+        "invalid_path",
+    ] {
+        assert!(
+            data["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["reason"] == reason),
+            "{data}"
+        )
+    }
+    assert_eq!(
+        crate::files::uploads(&data["files"]).unwrap()[0].2,
+        "Содержимое".as_bytes()
+    );
+    fs::write(&file, "Подмена").unwrap();
+    assert_eq!(
+        crate::files::uploads(&data["files"]).unwrap_err(),
+        "file_changed"
+    );
+    let folder = base.join("папка");
+    fs::create_dir(&folder).unwrap();
+    for i in 0..501 {
+        fs::write(folder.join(i.to_string()), "123").unwrap()
+    }
+    let preview = crate::files::preview(&json!([folder])).unwrap();
+    assert_eq!(preview["files"].as_array().unwrap().len(), 500);
+    assert_eq!(preview["truncated"], true);
+    assert!(preview["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v["from_folder"] == true));
+}
+
+#[test]
+fn history_preview_is_bound_to_source_and_destination() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let s = Service::open(base.into(), base.into()).unwrap();
+    let path = base.join("старая история.json");
+    let old = json!({
+        "format":"vortaLLum","version":1,
+        "chat":{"id":"sample","title":"Старая история","updated_at":1700000001,
+            "turns":[{"status":"completed","created_at":1700000000,"finished_at":1700000001,"usage":{},
+                "messages":[
+                    {"role":"user","content":"Вопрос","created_at":1700000000},
+                    {"role":"assistant","content":"Ответ","created_at":1700000001}
+                ]
+            }]
+        }
+    }).to_string();
+    fs::write(&path, &old).unwrap();
+    let preview = call(&s, "preview_import", json!({"path":path}));
+    assert_eq!(preview["imported"], 1, "{preview}");
+    let confirm = json!({"path":path,"hash":preview["hash"]});
+    fs::write(&path, "[]").unwrap();
+    assert_eq!(
+        s.api("import_history", confirm.clone(), Arc::new(|_| {}))
+            .unwrap_err(),
+        "file_changed"
+    );
+    fs::write(&path, &old).unwrap();
+    let done = call(&s, "import_history", confirm.clone());
+    assert_eq!(call(&s, "import_history", confirm)["duplicates"], 1);
+    let id = &done["ids"][0];
+    let target = base.join("история.json");
+    let mut args = json!({"path":target,"id":id,"format":"json"});
+    args["preview"] = call(&s, "preview_export", args.clone());
+    assert!(!target.exists());
+    fs::write(&target, "keep").unwrap();
+    assert!(s
+        .api("export_chat", args.clone(), Arc::new(|_| {}))
+        .is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    args["preview"] = call(&s, "preview_export", args.clone());
+    call(&s, "export_chat", args);
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        call(&s, "preview_import", json!({"path":target}))["duplicates"],
+        1
+    );
+    let mut args = json!({"path":base,"id":id,"format":"markdown"});
+    args["preview"] = call(&s, "preview_export", args.clone());
+    call(&s, "export_chat", args);
+    assert!(fs::read_to_string(base.join("vortaLLum.md"))
+        .unwrap()
+        .contains("Ответ"));
+    assert_eq!(fs::read_to_string(path).unwrap(), old);
+}
+
+#[test]
+#[ignore = "Live isolated CPU test with 1.5B on both engines"]
+fn live_attachment_roundtrip() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::Builder::new().prefix("vorta-").tempdir().unwrap();
+    let s = Service::open(root.into(), dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["max_tokens"] = json!(48);
+    cfg["context"] = json!(2048);
+    cfg["temperature"] = json!(0.);
+    cfg["mode"] = json!("cpu");
+    cfg["preset"] = json!("qwen2.5-1.5b-instruct-q8");
+    for mode in ["native", "bigmoe"] {
+        cfg["engine"] = json!(mode);
+        let chat = call(&s, "create_chat", json!({"settings":cfg}));
+        let id = &chat["id"];
+        let file = dir.path().join("номер.txt");
+        fs::write(&file, "The document number is 4739.").unwrap();
+        let data = call(&s, "preview_attachments", json!({"paths":[file]}));
+        let staged = call(
+            &s,
+            "stage_attachment",
+            json!({"id":id,"files":data["files"]}),
+        );
+        fs::write(&file, "The number changed to 9326.").unwrap();
+        let (tx, rx) = mpsc::channel();
+        s.api("send_message",json!({"id":id,"settings":cfg,"text":"What is the document number? Reply with digits only.","run_id":uuid::Uuid::new_v4().to_string(),"attachment_ids":[staged[0]["id"]]}),Arc::new(move|v|tx.send(v).unwrap())).unwrap();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            if event["kind"] == "run.finished" {
+                assert_eq!(event["payload"]["status"], "completed", "{event}");
+                break;
+            }
+        }
+        let chat = call(&s, "read_chat", json!({"id":id}));
+        assert_eq!(chat["attachments"], json!([]));
+        assert_eq!(chat["messages"][0]["attachments"][0]["name"], "номер.txt");
+        let answer = &chat["messages"][1];
+        assert!(
+            answer["content"].as_str().unwrap().contains("4739"),
+            "{answer}"
+        );
+        let sample = &answer["usage"]["calls"][0];
+        assert_eq!(sample["budget"]["input"], sample["prompt_tokens"]);
+        eprintln!(
+            "{mode} input {}, output {}",
+            sample["prompt_tokens"], answer["content"]
+        );
+    }
+    s.reset(true);
+}

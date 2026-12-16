@@ -1,0 +1,30 @@
+{
+  "name": "vortallum",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "version:sync": "python3 scripts/version.py sync",
+    "version:check": "python3 scripts/version.py check",
+    "version:release": "python3 scripts/version.py release",
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "prebuild": "npm run version:check && node src/check-help.mjs",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:ui": "node src/check-ui.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.8.0",
+    "lucide-svelte": "^0.544.0",
+    "markdown-it": "^14.1.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.1.0",
+    "@types/markdown-it": "^14.1.2",
+    "playwright-core": "1.55.1",
+    "svelte": "^5.38.0",
+    "svelte-check": "^4.3.0",
+    "typescript": "~5.9.2",
+    "vite": "^6.4.0"
+  }
+}

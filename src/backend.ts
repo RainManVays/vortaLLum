@@ -1,0 +1,145 @@
+import { invoke } from '@tauri-apps/api/core'
+import type { Settings, Model } from './contract'
+import type { T } from './help'
+
+export function api<R>(op: string, args: Record<string, unknown> = {}): Promise<R> {
+  return invoke<R>('api', { op, args })
+}
+export function engineName(id: string, t: T) {
+  return id === 'native' ? 'llama.cpp' : id === 'bigmoe' ? 'BigMoeOnEdge' : t('Демо', 'Demo')
+}
+export function modeName(id: string, t: T) {
+  return id === 'cpu' ? 'CPU' : id === 'hybrid' ? t('Гибрид', 'Hybrid') : t('Авто', 'Auto')
+}
+export function memory(mib: number | undefined, t: T) {
+  if (mib == null) return '—'
+  return mib < 1024
+    ? Math.round(mib) + ' ' + t('МиБ', 'MiB')
+    : +(mib / 1024).toFixed(2) + ' ' + t('ГиБ', 'GiB')
+}
+export function modelName(model: Model | undefined, id: string) {
+  const name = model?.name || id
+  return name
+    .replace(/^qwen(\d)/i, 'Qwen $1')
+    .replace(/-(\d+(?:\.\d+)?)b(?=-|$)/i, ' $1B')
+    .replace(/-instruct/i, ' Instruct')
+    .replace(/-q(\d)$/i, ' Q$1')
+}
+export const reloadKeys: (keyof Settings)[] = [
+  'preset',
+  'mode',
+  'engine',
+  'threads',
+  'context',
+  'vram_target_mib',
+  'reserve_mib',
+  'gpu_id',
+  'gpu_layers',
+  'ram_expert_mib',
+  'gpu_expert_mib',
+  'moe_stream',
+  'models_root',
+]
+export function profileChanged(a: Settings, b: Settings) {
+  return reloadKeys.some((k) => a[k] !== b[k])
+}
+
+export function errorHint(message: string, t: T) {
+  const hints: Record<string, string> = {
+    skill_unavailable: t(
+      'Скилл недоступен. Проверьте папку в настройках скиллов.',
+      'Skill unavailable. Check the skills folder in Settings.',
+    ),
+    invalid_skill_text: t('Проверьте размер и кодировку SKILL.md.', 'Check SKILL.md size and encoding.'),
+    skills_too_large: t(
+      'Скиллы занимают более 128 КиБ. Отключите часть в настройках.',
+      'Skills exceed 128 KiB. Disable some in Settings.',
+    ),
+    file_changed: t('Файл изменился. Откройте предпросмотр заново.', 'File changed. Preview it again.'),
+    invalid_path: t('Выберите локальный файл с допустимым путём.', 'Choose a valid local path.'),
+    invalid_format: t('Проверьте расширение файла.', 'Check the file extension.'),
+    invalid_json: t('Проверьте содержимое JSON.', 'Check the JSON contents.'),
+    invalid_history: t('Выберите JSON истории.', 'Choose a history JSON file.'),
+    too_large: t('Файл превышает лимит размера.', 'File exceeds the size limit.'),
+    unreadable: t('Не удалось прочитать файл.', 'Could not read the file.'),
+    settings_conflict: t(
+      'Настройки изменились в другом окне. Откройте приложение заново.',
+      'Settings changed in another window. Reopen the app.',
+    ),
+    runtime_changed: t(
+      'Сервер изменился. Закройте приложение и запустите vortallum --setup для повторной проверки.',
+      'Server changed. Close the app and run vortallum --setup to check it again.',
+    ),
+    runtime_missing: t(
+      'Проверьте установку движка или выберите другой профиль.',
+      'Check the engine installation or switch profiles.',
+    ),
+    models_root: t('Проверьте путь к папке моделей.', 'Check the model folder path.'),
+    missing_part: t('Проверьте комплект GGUF в разделе «Модели».', 'Check the GGUF set under Models.'),
+    invalid_config: t('Проверьте параметры текущего профиля.', 'Check the current profile settings.'),
+    port_busy: t(
+      'Порт занят. Закройте конфликтующее приложение или выберите другой движок.',
+      'Port in use. Close the conflicting application or choose another engine.',
+    ),
+    load_failed: t(
+      'Ошибка загрузки. Проверьте файлы и профиль модели.',
+      'Loading failed. Check the model files and profile.',
+    ),
+    out_of_memory: t(
+      'Проверьте бюджет памяти, уменьшите контекст или выберите CPU.',
+      'Check the memory budget, reduce the context or switch to CPU.',
+    ),
+    gpu_selection_required: t(
+      'Выберите одну видеокарту в настройках движка.',
+      'Select a GPU under Engine & memory.',
+    ),
+    gpu_unavailable: t(
+      'Видеокарта недоступна. Выберите другую карту или режим CPU.',
+      'GPU unavailable. Choose a different GPU or CPU mode.',
+    ),
+    gpu_telemetry_unavailable: t(
+      'Не удалось получить данные GPU. Проверьте драйвер или выберите CPU.',
+      'GPU readings unavailable. Check the driver or choose CPU mode.',
+    ),
+    vram_target_invalid: t(
+      'Бюджет превышает объём памяти выбранной карты.',
+      'The budget exceeds the selected GPU capacity.',
+    ),
+    vram_reserve_low: t('Свободной видеопамяти меньше резерва.', 'Available VRAM is below the reserve.'),
+    ram_low: t(
+      'Может не хватить RAM. Уменьшите модель или контекст.',
+      'RAM may be insufficient. Reduce the model or context size.',
+    ),
+    ram_telemetry_unavailable: t('Нет показаний RAM.', 'RAM readings unavailable.'),
+    vram_low: t('Мало свободной видеопамяти.', 'Free VRAM is low.'),
+    vram_reduced: t('Бюджет ограничен доступной видеопамятью.', 'Budget limited by free VRAM.'),
+    server_exited: t(
+      'Сервер остановился. Проверьте память и профиль.',
+      'Server exited. Check memory and the profile.',
+    ),
+    vram_target_exceeded: t(
+      'Расход VRAM превысил цель. Уменьшите число слоёв на GPU или контекст.',
+      'VRAM is over target. Reduce GPU layers or context.',
+    ),
+    context_full: t(
+      'Контекст заполнен. Уменьшите вложения, увеличьте окно или начните новый диалог.',
+      'Context full. Reduce attachments, increase context or start a new chat.',
+    ),
+    busy: t('Дождитесь завершения активной задачи.', 'Wait for the active task to finish.'),
+    malformed_stream: t(
+      'Движок вернул некорректный ответ. Проверьте шаблон и модель.',
+      'Malformed engine response. Check the model and template.',
+    ),
+    invalid_workspace: t('Укажите доступную папку проекта.', 'Choose an accessible project folder.'),
+    unsupported_capability: t(
+      'Проверьте возможности модели и движка.',
+      'Check the model and engine capabilities.',
+    ),
+    stale_decision: t('Срок действия запроса истёк.', 'This request has expired.'),
+    timeout: t(
+      'Время ожидания истекло. Проверьте состояние движка.',
+      'Request timed out. Check engine status.',
+    ),
+  }
+  return hints[message.split(':')[0]] ?? ''
+}

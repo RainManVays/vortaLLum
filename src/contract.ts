@@ -1,0 +1,246 @@
+// IPC v1. invoke('api', {op, args}) where args defaults to {}. Errors reject as strings.
+export interface Settings {
+  preset: string
+  engine: 'native' | 'bigmoe' | 'demo'
+  mode: 'cpu' | 'hybrid' | 'auto'
+  vram_target_mib: number
+  reserve_mib: number
+  threads: number
+  threads_auto: boolean
+  gpu_id: string | null
+  context: number
+  max_tokens: number
+  gpu_layers: number | null
+  gpu_expert_mib: number | null
+  ram_expert_mib: number | null
+  temperature: number
+  thinking: boolean
+  system: string
+  policy: 'ask_each' | 'read'
+  locale: 'system' | 'ru' | 'en'
+  theme: 'system' | 'dark' | 'light'
+  chat_font_size: number
+  ui_font_size: number
+  workspace: string | null
+  agent: boolean
+  tools: string[]
+  top_p: number | null
+  top_k: number | null
+  min_p: number | null
+  presence_penalty: number | null
+  repeat_penalty: number | null
+  seed: number | null
+  models_root: string
+  moe_stream: boolean
+  idle_seconds: number
+}
+export interface Profiles {
+  logging?: { level: 'off' | 'error' | 'warn' | 'info' | 'debug' | 'trace'; size_mib: number; files: number }
+  skills?: { roots: string[]; enabled: string[] }
+  tools_catalog?: CustomTool[]
+  revision: number
+  common: Partial<Settings>
+  overrides: Record<string, Partial<Settings>>
+  prompts: { id: string; name: string; text: string }[]
+}
+export interface CustomTool {
+  name: string
+  description: string
+  runner: 'run_bash' | 'run_python'
+  code: string
+}
+export interface ToolSnapshot {
+  name: string
+  selected: boolean
+  available: boolean
+  reasons: string[]
+  permission: 'allow_once' | 'read' | 'auto' | 'answer'
+}
+export interface ToolStatus extends ToolSnapshot {
+  workspace: boolean
+  network: boolean
+  runner?: string
+  limits: Record<string, unknown>
+  schema: {
+    function: {
+      name: string
+      description: string
+      parameters: { properties: Record<string, unknown>; required: string[] }
+    }
+  }
+}
+export interface ToolDiagnostics<T = ToolStatus> {
+  sent: boolean
+  agent: boolean
+  demo: boolean
+  tools: T[]
+  sandbox: boolean
+}
+export interface Model {
+  recommended: Partial<Settings>
+  context_train: number | null
+  id: string
+  name: string
+  path: string
+  bytes: number
+  architecture: string
+  parts: number
+  context: number
+  available: boolean
+  problem: string | null
+  experts: number | null
+  projector: boolean
+}
+export interface Sample {
+  budget?: { window: number; reserve: number; input: number; remaining: number; omitted: number }
+  prompt_tokens?: number
+  cache_n?: number
+  processed?: number
+  prompt_n?: number
+  completion_tokens?: number
+  total_tokens?: number
+  prompt_ms?: number
+  predicted_ms?: number
+  prompt_per_second?: number
+  predicted_per_second?: number
+  prompt_per_token_ms?: number
+  predicted_per_token_ms?: number
+  ttft_ms?: number
+}
+export interface Usage extends Sample {
+  calls?: Sample[]
+}
+export interface Attachment {
+  id: string
+  name: string
+  mime: string
+  bytes: number
+}
+export interface Message {
+  created_at?: number
+  attachments?: Attachment[]
+  profile?: Pick<Settings, 'preset' | 'engine' | 'context'>
+  usage?: Usage
+  role: string
+  content: string
+  tool_calls?: any[]
+  tool_call_id?: string
+  tool_status?: string
+  tool_decision?: string
+  tool_diff?: string
+  runner?: string
+  code?: string
+  tool_diagnostics?: ToolDiagnostics<ToolSnapshot>
+}
+export interface Chat {
+  attachments?: Attachment[]
+  id: string
+  title: string
+  draft: string
+  updated_at: number
+  settings: Settings
+  messages?: Message[]
+}
+export interface Hardware {
+  cpu_name: string | null
+  physical_cores: number | null
+  logical_cpus: number
+  ram_total_mib?: number
+  ram_available_mib?: number
+  gpus: {
+    id: string
+    name: string
+    total_mib?: number
+    free_mib?: number
+    shared: boolean | null
+    cuda: boolean
+  }[]
+  gpu_telemetry: boolean
+}
+export interface Estimate {
+  weights_mib: number
+  context_mib: number
+  buffers_mib: number
+  ram_mib: number
+  vram_mib: number
+  errors: string[]
+  warnings: string[]
+}
+export interface Status {
+  log_error?: boolean
+  error?: string
+  state: string
+  pid?: number
+  port?: number
+  ram_mib?: number
+  vram_mib?: number
+  peak_vram_mib?: number
+  streaming?: boolean
+  engine?: string
+  preset?: string
+  mode?: string
+  n_ctx?: number
+  version?: string
+}
+export interface Bootstrap {
+  profiles: Profiles
+  tool_names: string[]
+  chats: Chat[]
+  chat: Chat
+  models: Model[]
+  status: Status
+  defaults: Settings
+}
+export interface AppEvent {
+  v: 1
+  session_id: string
+  run_id: string
+  generation: number
+  seq: number
+  kind: string
+  payload: any
+}
+/*
+bootstrap {} -> Bootstrap (chat incl messages) | {setup:Draft} on first launch
+setup_state {} / setup_save {settings,server} / setup_check {settings,server,step} / setup_finish {settings,server} -> Draft
+pick_server {} -> string|null
+hardware {} -> Hardware
+estimate_memory {settings,hardware,bytes} -> Estimate
+scan_skills {roots} -> {suggested,items,missing,truncated}
+open_folder {path} / open_logs {} -> null
+log_path {} -> string
+last_working_profile {} -> Partial<Settings>|null
+list_chats {query?:string} -> Chat[]
+read_chat {id} -> Chat incl messages
+create_chat {title?:string,settings:Settings} -> Chat incl messages
+edit_chat {id,patch:{title?,draft?,settings?:Settings}} -> Chat
+save_profiles {id,settings:Settings,profiles:Profiles,after_run_id?:string} -> {chat:Chat,profiles:Profiles} | {deferred:true,run_id,revision}
+tool_diagnostics {settings:Settings,tools_catalog:CustomTool[]} -> ToolDiagnostics
+help_me {question:string,guide:string,section:string,preset:string,engine:string} -> {answer:string}
+cancel_help {} -> null
+Deferred save emits settings.applied {chat,profiles} or settings.failed {error} before run.finished.
+answer_question {run_id,call_id,answer:string|null} -> null
+pick_folder {purpose?:'attachments'} -> string|null
+pick_attachments {} -> string[]
+preview_attachments {paths:string[]} -> {files,skipped,truncated}
+stage_attachment {id,files} -> Attachment[]
+remove_attachment {id,attachment_id} -> Attachment[]
+pick_history {purpose:'import'|'markdown'|'json'} -> string|null
+preview_import {path} / import_history {path,hash} -> {total,imported,duplicates,skipped,unsupported,ids,hash}
+preview_export {id,path,format} / export_chat {id,path,format,preview} -> {path,bytes,exists,hash,previous}
+scan_models {root:string} -> Model[]
+status {} -> Status (poll every 2s)
+load_model {id,settings:Settings} -> {run_id:string} async
+unload_model {} -> null
+send_message {id,settings:Settings,text:string,attachment_ids:string[],run_id:string} -> {run_id:string} async, client UUID
+cancel_run {run_id} -> null
+decide_tool {run_id,call_id,allow:boolean} -> null
+
+listen('vortallum', (event)=> ... event.payload as AppEvent)
+fixtures/events.jsonl envelope; run.started, model.state {state}, message.delta and reasoning.delta
+{text,reset?:boolean}, tool.requested {call_id,name,arguments,diff?:string,auto?:boolean},
+tools.selected {tools,agent,demo,sent,sandbox} as in Message.tool_diagnostics,
+tool.decided {call_id,decision:'allow_once'|'read'|'deny'}, tool.result {call_id,status,text,decision?},
+run.finished {status:'completed'|'cancelled'|'failed',error?:string} also sent after load_model.
+Default native CPU Qwen2.5 1.5B. engine demo + workspace null = virtual пример.txt.
+*/

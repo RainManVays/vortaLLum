@@ -1,0 +1,178 @@
+<script lang="ts">
+  import { FolderOpen, TriangleAlert } from 'lucide-svelte'
+  import { onMount } from 'svelte'
+  import { api } from './backend'
+  import type { Profiles } from './contract'
+  import type { T } from './help'
+  import Row from './Row.svelte'
+
+  type Config = NonNullable<Profiles['logging']>
+  let { t, profiles = $bindable() }: { t: T; profiles: Profiles } = $props()
+  const defaults: Config = { level: 'info', size_mib: 5, files: 3 }
+  const levels = ['off', 'error', 'warn', 'info', 'debug', 'trace'] as const
+  let config = $derived(profiles.logging ?? defaults)
+  let path = $state('')
+  let issue = $state('')
+  let invalid = $state('')
+  let warning: HTMLDialogElement
+  const label = (level: Config['level']) => (level === 'off' ? t('Выключено', 'Off') : level.toUpperCase())
+
+  onMount(() => {
+    api<string>('log_path')
+      .then((value) => (path = value))
+      .catch((e) => (issue = String(e)))
+  })
+
+  async function openFolder() {
+    issue = ''
+    try {
+      await api('open_logs')
+    } catch (e) {
+      issue = String(e)
+    }
+  }
+
+  function chooseLevel(input: HTMLSelectElement) {
+    const level = input.value as Config['level']
+    if (level === 'trace' && config.level !== 'trace') {
+      input.value = config.level
+      warning.showModal()
+      return
+    }
+    profiles.logging = { ...config, level }
+  }
+
+  function setLimit(input: HTMLInputElement, key: 'files' | 'size_mib') {
+    if (!input.validity.valid || !Number.isInteger(input.valueAsNumber)) {
+      invalid = t('Укажите целое число от 1 до ', 'Enter a whole number from 1 to ') + input.max
+      return
+    }
+    invalid = ''
+    profiles.logging = { ...config, [key]: input.valueAsNumber }
+  }
+</script>
+
+<Row {t} field="logging.level" value={label(config.level)}>
+  <select value={config.level} onchange={(e) => chooseLevel(e.currentTarget)}>
+    {#each levels as level}
+      <option value={level}>{label(level)}</option>
+    {/each}
+  </select>
+</Row>
+{#if config.level === 'trace'}
+  <p class="sensitive" role="status">
+    <TriangleAlert size={18} />
+    {t(
+      'TRACE записывает личные данные всех чатов. Выключите его после диагностики.',
+      'TRACE records private data from all chats. Turn it off after diagnostics.',
+    )}
+  </p>
+{:else}
+  <p class="sub">
+    {t(
+      'Содержимое переписки записывается только при включённом TRACE.',
+      'Only TRACE records conversation content.',
+    )}
+  </p>
+{/if}
+{#each ['size_mib', 'files'] as key}
+  {@const size = key === 'size_mib'}
+  {@const field = size ? 'size_mib' : 'files'}
+  {@const units = size ? t('МиБ', 'MiB') : t('включая текущий', 'including the current file')}
+  <Row {t} field={size ? 'logging.size_mib' : 'logging.files'} value={config[field] + ' ' + units}>
+    <input
+      type="number"
+      min="1"
+      max={size ? 128 : 30}
+      step="1"
+      required
+      value={config[field]}
+      oninput={(e) => setLimit(e.currentTarget, field)}
+      onblur={(e) => {
+        e.currentTarget.value = String(config[field])
+        invalid = ''
+      }}
+    />
+    <span class="sub">{units}</span>
+  </Row>
+{/each}
+{#if invalid}<p class="sensitive" role="alert">{invalid}</p>{/if}
+<p class="sub">
+  {t('Максимальный объём', 'Maximum size')} · {config.size_mib * config.files}
+  {t('МиБ', 'MiB')}.
+  {t(
+    'При заполнении удаляется самый старый файл. Выключение сохраняет существующие журналы.',
+    'The oldest file is removed at the limit. Switching off keeps existing logs.',
+  )}
+</p>
+<div class="folder">
+  {#if path}<code>{path}</code>{/if}
+  <button type="button" class="secondary" onclick={openFolder}>
+    <FolderOpen size={16} />{t('Открыть папку журналов', 'Open log folder')}
+  </button>
+</div>
+{#if issue}<p class="sensitive" role="alert">{issue}</p>{/if}
+
+<dialog bind:this={warning} aria-label={t('Включить TRACE?', 'Enable TRACE?')}>
+  <h2>{t('Включить TRACE?', 'Enable TRACE?')}</h2>
+  <p>
+    {t(
+      'В локальные файлы попадут история чатов, инструкции, запросы и ответы модели, доступные рассуждения, текст вложений и результаты инструментов. Они могут содержать пароли и личные данные.',
+      'Local files will include chat history, instructions, model requests and replies, available reasoning, attachment text and tool results. They may contain passwords and private data.',
+    )}
+  </p>
+  <p>
+    {t(
+      'Проверяйте файлы перед отправкой другим людям. Запись начнётся после сохранения настроек.',
+      'Review files before sharing. Recording starts when settings are saved.',
+    )}
+  </p>
+  <div class="actions">
+    <button type="button" class="secondary" onclick={() => warning.close()}>{t('Отмена', 'Cancel')}</button>
+    <button
+      type="button"
+      class="primary"
+      onclick={() => {
+        profiles.logging = { ...config, level: 'trace' }
+        warning.close()
+      }}>{t('Включить TRACE', 'Enable TRACE')}</button
+    >
+  </div>
+</dialog>
+
+<style>
+  p {
+    line-height: 1.5;
+    margin: 12px 0;
+  }
+  .sensitive,
+  .folder,
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .sensitive {
+    color: var(--warn, var(--text-1));
+  }
+  .sensitive :global(svg) {
+    flex-shrink: 0;
+  }
+  .folder {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  code {
+    overflow-wrap: anywhere;
+    font-size: 0.9rem;
+  }
+  .actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    margin-top: 20px;
+  }
+  dialog {
+    max-width: min(94vw, 480px);
+    padding: 22px;
+  }
+</style>

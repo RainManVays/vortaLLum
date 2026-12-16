@@ -1,0 +1,302 @@
+{
+  "chat_font_size": {
+    "impact": "live",
+    "label": [
+      "Шрифт чата",
+      "Chat font size"
+    ],
+    "summary": [
+      "Текст сообщений, ответов и поля ввода во всех чатах.",
+      "Message text, replies and the editor in all chats."
+    ],
+    "effect": [
+      "От 12 до 26 пикселей с шагом 1. По умолчанию 15.",
+      "12 to 26 pixels in steps of 1. Default is 15."
+    ]
+  },
+  "ui_font_size": {
+    "impact": "live",
+    "label": [
+      "Шрифт интерфейса",
+      "Interface font size"
+    ],
+    "summary": [
+      "Меню, настройки, кнопки и подписи во всём приложении.",
+      "Menus, settings, buttons and labels throughout the app."
+    ],
+    "effect": [
+      "От 12 до 20 пикселей с шагом 1. По умолчанию 14.",
+      "12 to 20 pixels in steps of 1. Default is 14."
+    ]
+  },
+  "tool.name": {
+    "impact": "next",
+    "label": [
+      "Имя инструмента",
+      "Tool name"
+    ],
+    "summary": [
+      "Модель обращается к инструменту по этому имени.",
+      "The model calls the tool by this name."
+    ],
+    "effect": [
+      "После custom_ укажите от 1 до 56 строчных латинских букв, цифр или знаков _. Начните с буквы. Например, custom_cpu.",
+      "After custom_ use 1 to 56 lowercase ASCII letters, digits or underscores starting with a letter. For example, custom_cpu."
+    ]
+  },
+  "tool.description": {
+    "impact": "next",
+    "label": [
+      "Описание",
+      "Description"
+    ],
+    "summary": [
+      "Модель использует описание при выборе инструмента.",
+      "The model uses this description to choose a tool."
+    ],
+    "effect": [
+      "Объясните назначение и результат в пределах 512 байт UTF-8. Например, «Выводит число доступных процессоров».",
+      "Describe the purpose and result in up to 512 UTF-8 bytes. For example, “Prints the number of available processors.”"
+    ]
+  },
+  "tool.runner": {
+    "impact": "next",
+    "label": [
+      "Интерпретатор",
+      "Interpreter"
+    ],
+    "summary": [
+      "Среда запуска фиксированного кода в песочнице.",
+      "Runner for fixed code in a sandbox."
+    ],
+    "effect": [
+      "Выберите Bash для команд оболочки или Python 3 для программы на Python. Понадобятся Bubblewrap, prlimit и выбранный интерпретатор.",
+      "Choose Bash for shell commands or Python 3 for Python programs. Bubblewrap, prlimit and the selected interpreter must be available."
+    ]
+  },
+  "tool.code": {
+    "impact": "next",
+    "label": [
+      "Код",
+      "Code"
+    ],
+    "summary": [
+      "Фиксированная программа до 16 КиБ UTF-8. Модель может запросить запуск без параметров.",
+      "Fixed source of up to 16 KiB UTF-8. The model may request execution without parameters."
+    ],
+    "effect": [
+      "Каждый запуск требует подтверждения. Код читает всю папку проекта, включая скрытые файлы. Модель получит вывод. Пример для Bash — nproc.",
+      "Every execution needs approval. Code can read the entire project folder, including hidden files. The model receives output. Bash example — nproc."
+    ]
+  },
+  "tool.search": {
+    "impact": "live",
+    "label": [
+      "Поиск инструментов",
+      "Search tools"
+    ],
+    "summary": [
+      "Отбор по части имени или описания.",
+      "Filter by part of a name or description."
+    ],
+    "effect": [
+      "Например, введите bash. Очистите поиск, чтобы увидеть весь каталог. Выбор инструментов сохраняется.",
+      "For example, enter bash. Clear the query to show the full catalog. Selected tools stay selected."
+    ]
+  },
+  "help_me": {
+    "impact": "live",
+    "label": [
+      "Вопрос о настройках",
+      "Question about settings"
+    ],
+    "summary": [
+      "Help Me просит загруженную модель объяснить настройку по встроенному руководству.",
+      "Help Me asks the loaded model to explain a setting using the bundled guide."
+    ],
+    "effect": [
+      "Укажите цель и ограничения. Например, «Как сократить расход VRAM?». Проверьте ответ перед ручным изменением профиля.",
+      "State your goal and constraints. For example, “How do I reduce VRAM usage?” Check the answer before manually editing the profile."
+    ]
+  },
+  "logging.level": {
+    "impact": "live",
+    "label": [
+      "Уровень журнала",
+      "Log level"
+    ],
+    "summary": [
+      "Выберите подробность локальных журналов. По умолчанию выбран уровень INFO.",
+      "Choose how much detail to log locally. The default level is INFO."
+    ],
+    "effect": [
+      "ERROR, WARN, INFO и DEBUG сохраняют технические события. TRACE включает личные данные, промпты, ответы и результаты инструментов.",
+      "ERROR, WARN, INFO and DEBUG record technical events. TRACE includes personal data, prompts, replies and tool results."
+    ]
+  },
+  "logging.size_mib": {
+    "impact": "live",
+    "label": [
+      "Размер файла журнала",
+      "Log file size"
+    ],
+    "summary": [
+      "Порог смены файла, от 1 до 128 МиБ с шагом 1.",
+      "Rotation threshold from 1 to 128 MiB in steps of 1."
+    ],
+    "effect": [
+      "При достижении лимита начинается новый файл. При меньшем лимите файлы сменяются чаще.",
+      "Logging moves to a new file at the threshold. Smaller files rotate more often."
+    ]
+  },
+  "logging.files": {
+    "impact": "live",
+    "label": [
+      "Количество файлов",
+      "Number of files"
+    ],
+    "summary": [
+      "Сколько файлов журнала хранить, от 1 до 30 с шагом 1.",
+      "Keep between 1 and 30 log files in steps of 1."
+    ],
+    "effect": [
+      "После достижения лимита новый файл вытесняет самый старый. При увеличении значения больше места уходит под историю.",
+      "A new file displaces the oldest at the limit. Keeping more files uses more disk space."
+    ]
+  },
+  "skills.roots": {
+    "impact": "rescan",
+    "label": [
+      "Папки скиллов",
+      "Skill folders"
+    ],
+    "summary": [
+      "Укажите каталог поиска файлов SKILL.md или выберите предложенную папку.",
+      "Choose a directory to search for SKILL.md or select a suggested folder."
+    ],
+    "effect": [
+      "Обновите список после добавления или изменения скиллов. Удаление папки из поиска сохраняет файлы на диске.",
+      "Refresh after adding or editing skills. Removing a folder from search preserves files on disk."
+    ]
+  },
+  "skills.enabled": {
+    "impact": "next",
+    "label": [
+      "Подключённые скиллы",
+      "Enabled skills"
+    ],
+    "summary": [
+      "Выберите инструкции SKILL.md, которые войдут в системный промпт всех чатов.",
+      "Choose SKILL.md instructions to include in every chat’s system prompt."
+    ],
+    "effect": [
+      "Перед подключением проверьте источник. Текст инструкций занимает место в контексте. Права инструментов задаются отдельно.",
+      "Verify the source before enabling. Instructions use context space. Tool permissions are configured separately."
+    ]
+  },
+  "agent.enabled": {
+    "impact": "next",
+    "label": [
+      "Агент в этом чате",
+      "Agent in this chat"
+    ],
+    "summary": [
+      "В режиме агента модель получает схемы доступных инструментов.",
+      "Agent mode sends schemas of available tools to the model."
+    ],
+    "effect": [
+      "Проверьте папку, инструменты профиля и разрешения. В режиме чата инструменты отключены.",
+      "Check the project folder, selected tools and permissions. Chat mode disables tools."
+    ]
+  },
+  "gpu_id": {
+    "impact": "reload",
+    "label": [
+      "Видеокарта",
+      "GPU"
+    ],
+    "summary": [
+      "Устройство для размещения модели в режиме с GPU.",
+      "Device for GPU placement."
+    ],
+    "effect": [
+      "Сверьте имя устройства, свободную память и бюджет. Изменения действуют после загрузки модели.",
+      "Check the device name, free memory and budget. Changes apply when loading the model."
+    ]
+  },
+  "threads_auto": {
+    "impact": "reload",
+    "label": [
+      "Потоки CPU автоматически",
+      "Automatic CPU threads"
+    ],
+    "summary": [
+      "Автоматический режим использует число доступных логических процессоров.",
+      "Automatic mode uses the number of available logical processors."
+    ],
+    "effect": [
+      "Например, при 8 ядрах и 16 доступных логических процессорах значение равно 16. Для снижения нагрузки задайте меньше потоков вручную.",
+      "For instance, 8 cores and 16 available logical processors give 16 threads. Set fewer threads manually to reduce CPU load."
+    ]
+  },
+  "setup.server": {
+    "impact": "preview",
+    "label": [
+      "Сервер модели",
+      "Model server"
+    ],
+    "summary": [
+      "Абсолютный путь к локальному файлу llama-server или bmoe-server.",
+      "Absolute path to the local llama-server or bmoe-server executable."
+    ],
+    "effect": [
+      "«Проверить» запускает файл для проверки версии и устройств. Выберите доверенную сборку.",
+      "Check runs this program to inspect its version and devices. Choose a trusted build."
+    ]
+  },
+  "setup.mode": {
+    "impact": "preview",
+    "label": [
+      "Режим запуска",
+      "Launch mode"
+    ],
+    "summary": [
+      "Выберите способ размещения модели с учётом доступной памяти.",
+      "Select placement according to available memory."
+    ],
+    "effect": [
+      "CPU использует оперативную память. Гибрид распределяет нагрузку между CPU и GPU. В режиме «Авто» размещением управляет движок.",
+      "CPU uses system memory. Hybrid shares the load across CPU and GPU. Auto lets the engine choose placement."
+    ]
+  },
+  "setup.model": {
+    "impact": "preview",
+    "label": [
+      "Начальная модель",
+      "Initial model"
+    ],
+    "summary": [
+      "Выберите доступный пресет для первого чата.",
+      "Choose an available preset for your first chat."
+    ],
+    "effect": [
+      "Для быстрой проверки выберите небольшую модель. Убедитесь, что все части GGUF доступны на диске.",
+      "Choose a small model for a quick check. Make sure all GGUF parts are on disk."
+    ]
+  },
+  "setup.root": {
+    "impact": "rescan",
+    "label": [
+      "Папка с моделями",
+      "Models folder"
+    ],
+    "summary": [
+      "Путь к локальному каталогу весов в формате GGUF.",
+      "Path to the local directory of GGUF weights."
+    ],
+    "effect": [
+      "После выбора папки проверьте список найденных моделей. В настройках можно повторить сканирование.",
+      "Review discovered models after choosing a folder. You can scan again in Settings."
+    ]
+  }
+}

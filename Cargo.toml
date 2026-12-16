@@ -1,0 +1,14 @@
+[workspace]
+members = ["src-tauri", "crates/agent", "crates/engine"]
+exclude = ["vendor/pengyr"]
+resolver = "2"
+
+[workspace.package]
+# Generated from package.json by npm run version:sync.
+version = "0.6.0"
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true
+opt-level = "s"
