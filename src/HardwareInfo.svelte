@@ -3,6 +3,8 @@
   import type { Hardware, Estimate } from './contract'
   import type { T } from './help'
   let { hw, estimate, t }: { hw?: Hardware; estimate?: Estimate; t: T } = $props()
+  const gib = (n: number) =>
+    (n / 1024).toLocaleString(t('ru', 'en'), { maximumFractionDigits: 3 }) + t(' ГиБ', ' GiB')
 </script>
 
 {#if hw}
@@ -54,6 +56,19 @@
         'Approximate. Check actual usage in Diagnostics after loading.',
       )}
     </div>
+    {#if estimate.warnings.includes('ram_low') && estimate.deficit_mib != null && estimate.budget_mib != null}
+      <strong>
+        {#if estimate.ram_mib != null && estimate.vram_mib != null}
+          {t('Требуется', 'Required')} {gib(estimate.ram_mib + estimate.vram_mib)} ·
+        {/if}
+        {t('Доступно с учётом резервов', 'Available after reserves') + ' ' + gib(estimate.budget_mib)} ·
+        {t('Дефицит', 'Shortfall') + ' ' + gib(estimate.deficit_mib)}
+      </strong>
+    {:else if estimate.budget_mib == null}
+      <div class="sub">
+        {t('Недостаточно данных для оценки доступной памяти.', 'Available memory could not be estimated.')}
+      </div>
+    {/if}
     {#each [...estimate.errors, ...estimate.warnings] as code}<div class="error">
         {errorHint(code, t) || code}
       </div>{/each}

@@ -5,14 +5,15 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, Write},
     net::{Ipv4Addr, TcpListener},
+    os::fd::AsRawFd,
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
-        process::{CommandExt, ExitStatusExt},
+        process::CommandExt,
     },
     path::Path,
-    process::{self, Command, Stdio},
+    process::{self, Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
@@ -74,24 +75,135 @@ pub(super) fn allocation_failed(text: &str) -> bool {
             .any(|s| s == "oom")
 }
 
-// Discard diagnostics immediately after classifying the failure. Server stderr
-// may contain filenames and private text, including very long lines.
-fn monitor(mut stream: impl Read, fault: &AtomicU8) {
-    let mut buffer = [0; 4096];
-    let mut keep = 0;
-    while let Ok(n) = stream.read(&mut buffer[keep..]) {
-        if n == 0 {
-            break;
+// A planner may launch device probes that outlive the server and inherit
+// stderr. Use a private process group and keep its leader unreaped until
+// after signalling the group, so its PGID cannot be recycled.
+struct Group(Child);
+
+impl Group {
+    fn spawn(command: &mut Command) -> Result<Self> {
+        command
+            .process_group(0)
+            .spawn()
+            .map(Self)
+            .map_err(|e| format!("runtime_unavailable: {e}"))
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        let pid = self.0.id() as i32;
+        if pid > 1 {
+            unsafe {
+                libc::kill(-pid, signal);
+            }
         }
-        let end = keep + n;
-        let text = String::from_utf8_lossy(&buffer[..end]);
-        if text.contains("fit failed, keeping model layers on CPU") {
-            fault.store(FIT_FAILED, Ordering::Release);
-        } else if allocation_failed(&text) {
-            let _ = fault.compare_exchange(0, OOM, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn exited(&self) -> std::io::Result<Option<libc::siginfo_t>> {
+        // Child::try_wait reaps on success. WNOWAIT keeps our group identity.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            if libc::waitid(
+                libc::P_PID,
+                self.0.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok((info.si_pid() != 0).then_some(info))
         }
-        keep = end.min(96);
-        buffer.copy_within(end - keep..end, 0);
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        // Never send signals after a wait/reap by an external SIGCHLD handler.
+        loop {
+            match self.exited() {
+                Ok(_) => {
+                    self.signal(libc::SIGKILL);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            }
+        }
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    tail: Vec<u8>,
+}
+impl Diagnostics {
+    // Limit both work per tick and retained data. Reading a nonblocking pipe in
+    // the owner avoids detaching a reader thread on every failed/repeated load.
+    fn drain(&mut self, stream: &mut impl Read, fault: &AtomicU8) {
+        let mut bytes = [0; 4096];
+        for _ in 0..32 {
+            let Ok(n) = stream.read(&mut bytes) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            self.tail.extend_from_slice(&bytes[..n]);
+            let text = String::from_utf8_lossy(&self.tail);
+            if text.contains("fit failed, keeping model layers on CPU") {
+                fault.store(FIT_FAILED, Ordering::Release);
+            } else if allocation_failed(&text) {
+                let _ = fault.compare_exchange(0, OOM, Ordering::AcqRel, Ordering::Acquire);
+            }
+            let keep = self.tail.len().saturating_sub(96);
+            self.tail.drain(..keep);
+        }
+    }
+}
+
+fn supervise(
+    mut child: Group,
+    rx: mpsc::Receiver<()>,
+    report: mpsc::Sender<Result<u32>>,
+    status: Arc<AtomicU8>,
+) {
+    let mut pipe = child.0.stderr.take().unwrap();
+    let mut nonblocking = 1;
+    if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONBIO, &mut nonblocking) } != 0 {
+        let _ = report.send(Err(std::io::Error::last_os_error().to_string()));
+        return;
+    }
+    let mut diagnostics = Diagnostics::default();
+    if report.send(Ok(child.0.id())).is_err() {
+        return;
+    }
+    let mut deadline = None;
+    loop {
+        diagnostics.drain(&mut pipe, &status);
+        match child.exited() {
+            Ok(Some(info)) => {
+                diagnostics.drain(&mut pipe, &status);
+                if info.si_code == libc::CLD_KILLED && unsafe { info.si_status() } == libc::SIGKILL
+                {
+                    let _ = status.compare_exchange(0, KILLED, Ordering::AcqRel, Ordering::Acquire);
+                }
+                return;
+            }
+            Ok(None) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+        let tick = Duration::from_millis(25);
+        if let Some(end) = deadline {
+            if Instant::now() >= end {
+                return;
+            }
+            thread::sleep(tick);
+        } else if !matches!(rx.recv_timeout(tick), Err(mpsc::RecvTimeoutError::Timeout)) {
+            child.signal(libc::SIGTERM);
+            deadline = Some(Instant::now() + Duration::from_secs(3));
+        }
     }
 }
 
@@ -101,6 +213,17 @@ pub(super) fn capture(
     gpu: Option<&str>,
     seconds: u64,
 ) -> Result<String> {
+    capture_cancel(file, args, gpu, seconds, &AtomicBool::new(false))
+}
+
+pub(super) fn capture_cancel(
+    file: &Path,
+    args: &[&str],
+    gpu: Option<&str>,
+    seconds: u64,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    super::check(cancel)?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut output = tempfile::tempfile_in(dir.path()).map_err(|e| e.to_string())?;
     let mut command = Command::new(file);
@@ -129,24 +252,23 @@ pub(super) fn capture(
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("runtime_unavailable: {e}"))?;
+    let child = Group::spawn(&mut command)?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if let Ok(Some(exit)) = child.try_wait() {
-            if !exit.success() {
-                return Err(format!("probe_failed: {exit}"));
+        super::check(cancel)?;
+        if let Some(info) = child.exited().map_err(|e| e.to_string())? {
+            let code = unsafe { info.si_status() };
+            if info.si_code != libc::CLD_EXITED || code != 0 {
+                return Err(format!("probe_failed: {code}"));
             }
             break;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err("probe_timeout".into());
         }
         thread::sleep(Duration::from_millis(10));
     }
+    drop(child);
     let mut value = String::new();
     output
         .rewind()
@@ -356,44 +478,15 @@ impl Server {
         let (stop, rx) = mpsc::channel();
         let fault = Arc::new(AtomicU8::new(0));
         let status = fault.clone();
-        let owner = thread::spawn(move || {
-            let mut child = match cmd.spawn() {
-                Ok(child) => child,
+        let owner = thread::Builder::new()
+            .name("vortallum-server".into())
+            .spawn(move || match Group::spawn(&mut cmd) {
+                Ok(child) => supervise(child, rx, report, status),
                 Err(e) => {
-                    let _ = report.send(Err(e.to_string()));
-                    return;
+                    let _ = report.send(Err(e));
                 }
-            };
-            let diagnostics = status.clone();
-            let stream = child.stderr.take().unwrap();
-            let monitor_thread = thread::spawn(move || monitor(stream, &diagnostics));
-            let _ = report.send(Ok(child.id()));
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                rx.recv_timeout(Duration::from_millis(100))
-            {
-                if let Ok(Some(exit)) = child.try_wait() {
-                    if exit.signal() == Some(libc::SIGKILL) {
-                        let _ =
-                            status.compare_exchange(0, KILLED, Ordering::AcqRel, Ordering::Acquire);
-                    }
-                    drop(monitor_thread);
-                    return;
-                }
-            }
-            // Sole owner of an unreaped direct child. Its PID cannot be reused.
-            unsafe {
-                libc::kill(child.id() as i32, libc::SIGTERM);
-            }
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(40))
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        });
+            })
+            .map_err(|e| e.to_string())?;
         let pid = started.recv().map_err(|e| e.to_string())??;
         Ok(Self {
             api: Api { pid, key, port },
@@ -422,12 +515,16 @@ mod tests {
     #[test]
     fn recognize_failures_with_split_stderr() {
         let flags = AtomicU8::new(0);
-        monitor(
-            format!("{}CUDA error: OUT OF MEMORY", "a".repeat(4080)).as_bytes(),
+        let mut monitor = Diagnostics::default();
+        monitor.drain(
+            &mut format!("{}CUDA error: OUT OF MEMORY", "a".repeat(4080)).as_bytes(),
             &flags,
         );
         assert_eq!(flags.load(Ordering::Acquire), OOM);
-        monitor("fit failed, keeping model layers on CPU".as_bytes(), &flags);
+        monitor.drain(
+            &mut "fit failed, keeping model layers on CPU".as_bytes(),
+            &flags,
+        );
         assert_eq!(flags.load(Ordering::Acquire), FIT_FAILED);
         assert!(!allocation_failed("room for more"));
     }

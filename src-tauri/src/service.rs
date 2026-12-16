@@ -1,3 +1,5 @@
+#[path = "diagnostics.rs"]
+mod diagnostics;
 #[path = "support.rs"]
 mod support;
 use crate::{catalog, files, profiles};
@@ -109,6 +111,8 @@ pub struct Service {
     runtime: Mutex<Runtime>,
     cached: Mutex<Value>,
     last_good: Mutex<Value>,
+    last_failure: Mutex<Value>,
+    report_preview: Mutex<Option<String>>,
     active: Mutex<Option<Arc<Run>>>,
     finished: Condvar,
     counter: AtomicU64,
@@ -136,6 +140,27 @@ fn validate_workspace(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
+// Do not strand reset()/shutdown in a condvar wait if a worker unwinds.
+// The active slot also serializes runtime recovery against the next request.
+struct ActiveTurn<'a>(&'a Service);
+impl Drop for ActiveTurn<'_> {
+    fn drop(&mut self) {
+        let service = self.0;
+        if thread::panicking() {
+            let mut rt = service.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            *rt = Runtime {
+                engine: Engine::new(),
+                settings: Value::Null,
+                last: Instant::now(),
+            };
+            service.runtime.clear_poison();
+        }
+        let mut active = service.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = None;
+        service.finished.notify_all();
+    }
+}
+
 impl Service {
     pub fn open(root: PathBuf, dir: PathBuf) -> Result<Arc<Self>, String> {
         let store = Store::open(&dir.join("history.sqlite"))?;
@@ -149,6 +174,8 @@ impl Service {
                 last: Instant::now(),
             }),
             last_good: Mutex::new(Value::Null),
+            last_failure: Mutex::new(Value::Null),
+            report_preview: Mutex::new(None),
             cached: Mutex::new(json!({"state":"empty"})),
             active: Mutex::new(None),
             finished: Condvar::new(),
@@ -245,6 +272,8 @@ impl Service {
                 "New chat"
             }),
         )?;
+        let mut settings = settings.clone();
+        settings["policy"] = json!("ask_each");
         let chat = self.store.edit_chat(&id, json!({"settings":settings}))?;
         self.remember(&id)?;
         Ok(chat)
@@ -312,6 +341,8 @@ impl Service {
         let id = || field(&args, "id");
         match op {
             "bootstrap" => self.bootstrap(),
+            "diagnostic_report" => self.diagnostics(),
+            "save_diagnostic_report" => self.save_report(&args),
             "help_me" => self.help_me(&args),
             "cancel_help" => {
                 self.help_cancel.store(true, Ordering::Release);
@@ -560,7 +591,8 @@ impl Service {
         let chat = field(&args, "id")?.to_owned();
         let settings = &args["settings"];
         catalog::validate(settings)?;
-        self.store.read_chat(&chat)?;
+        // Check existence without loading all messages, diffs and attachment metadata.
+        self.store.chat_settings(&chat)?;
         let id = if load {
             Uuid::new_v4().to_string()
         } else {
@@ -594,7 +626,8 @@ impl Service {
         *active = Some(run.clone());
         let this = self.clone();
         let generation = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
-        thread::spawn(move || {
+        let worker = thread::Builder::new().name("chat".into()).spawn(move || {
+            let slot = ActiveTurn(&this);
             let log = this.log(json!(run.chat), run.id.clone());
             let mut seq = 0u64;
             let mut emit = |kind: &str, payload: Value| {
@@ -639,13 +672,22 @@ impl Service {
                     Err(error) => emit("settings.failed", json!({"error":error})),
                 }
             }
-            *this.active.lock().unwrap() = None;
-            this.finished.notify_all();
+            if status == "failed" {
+                let info = json!({"error":result.as_ref().err()});
+                *this.last_failure.lock().unwrap() =
+                    crate::journal::summary(&Value::Null, &info)["error_code"].clone();
+            }
+            drop(slot);
             emit(
                 "run.finished",
                 json!({"status":status,"duration_ms":start.elapsed().as_millis(),"error":result.err().filter(|_| status=="failed")}),
             );
         });
+        if worker.is_err() {
+            *active = None;
+            self.finished.notify_all();
+            return Err("worker_unavailable".into());
+        }
         Ok(json!({"run_id":id}))
     }
     fn check_revision(&self, proposed: &Value) -> Result<(), String> {

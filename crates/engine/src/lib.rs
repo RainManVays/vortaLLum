@@ -30,12 +30,35 @@ fn engine_error(data: &Value, code: u16) -> String {
         .as_str()
         .or(data["error"].as_str())
         .unwrap_or_default();
-    let kind = match code {
+    let reason = data["code"]
+        .as_str()
+        .or(data["error"]["code"].as_str())
+        .or(data["error"]["type"].as_str());
+    let lower = msg.to_ascii_lowercase();
+    let kind = match (code, reason) {
+        (_, Some("stopped" | "cancelled")) => return "cancelled".into(),
+        (_, Some("context_full" | "exceed_context_size_error")) | (413, _) => "context_full",
+        (_, Some("outside_models_dir")) => "outside_models_dir",
+        (_, Some("no_model")) => "not_ready",
+        (_, Some("out_of_memory")) => "out_of_memory",
         _ if process::allocation_failed(msg) => "out_of_memory",
-        401 => "unauthorized",
-        409 => "busy",
-        503 => "not_ready",
-        _ if msg.contains("context") => "context_full",
+        (401, _) => "unauthorized",
+        (409, _) | (_, Some("busy")) => "busy",
+        (503, _) => "not_ready",
+        _ if lower.contains("context")
+            && [
+                "exceed",
+                "too long",
+                "too large",
+                "full",
+                "overflow",
+                "limit",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle)) =>
+        {
+            "context_full"
+        }
         _ => "engine_error",
     };
     format!(
@@ -128,6 +151,19 @@ fn check_config(cfg: &Value) -> Result<()> {
     Ok(())
 }
 
+fn verify_config(applied: &Value, requested: &Value, auto: bool) -> Result<()> {
+    check_config(applied)?;
+    if applied["auto_plan"] != auto {
+        return Err("invalid_config: auto_plan mismatch".into());
+    }
+    for (key, value) in requested.as_object().ok_or("invalid_config")? {
+        if applied["values"][key] != *value {
+            return Err(format!("invalid_config: config mismatch: {key}"));
+        }
+    }
+    Ok(())
+}
+
 fn bigmoe_ready(data: &Value, path: &Value) -> Result<bool> {
     match data["state"].as_str() {
         Some("loading" | "planning") => return Ok(false),
@@ -145,15 +181,61 @@ fn bigmoe_ready(data: &Value, path: &Value) -> Result<bool> {
     Ok(true)
 }
 
+fn expert_mode(profile: &Value, actual: &Value) -> Result<()> {
+    // Auto chooses its own placement. In manual mode a requested streaming
+    // session can be the only way this model fits: don't submit a turn on mmap.
+    if profile["mode"] != "auto" && profile["moe_stream"] == true {
+        match actual.as_bool() {
+            Some(true) => (),
+            Some(false) => return Err("streaming_declined".into()),
+            None => return Err("streaming_unconfirmed".into()),
+        }
+    }
+    Ok(())
+}
+
+fn plan_sample(plan: &Value, path: &Value) -> Value {
+    if plan["available"] != true {
+        return json!({"state":"unavailable"});
+    }
+    if plan["none"] == true {
+        return json!({"state":"none"});
+    }
+    if !path.is_string()
+        || plan["model"] != *path
+        || (plan["cached"] != true && plan["from_last_load"] != true)
+    {
+        return json!({"state":"unconfirmed"});
+    }
+    let mut sample =
+        json!({"state":"cached","streaming_declined":plan["streaming_declined"].as_bool()});
+    for key in ["regime", "decline_reason"] {
+        if let Some(text) = plan[key].as_str().filter(|s| !s.is_empty()) {
+            sample[key] = json!(text.chars().take(400).collect::<String>());
+        }
+    }
+    for (key, name) in [
+        ("cache-mb", "ram_expert_mib"),
+        ("device-cache-mb", "gpu_expert_mib"),
+        ("gpu-layers", "gpu_layers"),
+    ] {
+        if let Some(n) = plan["values"][key].as_u64() {
+            sample[name] = json!(n)
+        }
+    }
+    sample
+}
+
 struct Session {
-    server: Server,
+    // Stop polling before releasing the process identity.
     metrics: Metrics,
+    server: Server,
     profile: Value,
     details: Value,
 }
 
 impl Session {
-    fn status(&self, refresh: bool) -> Value {
+    fn status(&self, refresh: Option<&AtomicBool>) -> Value {
         let mut status = self.details.clone();
         if !self.server.running() {
             status["state"] = json!("error");
@@ -176,8 +258,8 @@ impl Session {
         }
         status
     }
-    fn ready(&self) -> Result<Value> {
-        let status = self.status(true);
+    fn ready(&self, cancel: &AtomicBool) -> Result<Value> {
+        let status = self.status(Some(cancel));
         if status["state"] != "ready" {
             return Err(status["error"].as_str().unwrap_or("not_ready").to_string());
         }
@@ -205,6 +287,7 @@ impl Session {
 
     fn connect(&mut self, cancel: &AtomicBool) -> Result<()> {
         let start = Instant::now();
+        let max_wait = if self.native() { 600 } else { 30 };
         let route = if self.native() {
             "GET /props"
         } else {
@@ -215,9 +298,7 @@ impl Session {
             if !self.server.running() {
                 return Err("load_failed: server exited".into());
             }
-            if start.elapsed() > Duration::from_secs(600)
-                || (self.server.api.port == 0 && start.elapsed() > Duration::from_secs(30))
-            {
+            if start.elapsed() > Duration::from_secs(max_wait) {
                 return Err("timeout".into());
             }
             if self.server.api.port == 0 {
@@ -291,18 +372,19 @@ impl Session {
         )?;
         check_config(&cfg)?;
         let applied = api.json("GET /api/config", Value::Null, cancel)?;
-        check_config(&applied)?;
-        if applied["values"]["model"] != p["model"] || applied["auto_plan"] != auto {
-            return Err("invalid_config: config mismatch".into());
-        }
-        api.request(
+        verify_config(&applied, &values, auto)?;
+        let response = api.request(
             "POST /api/session/load",
             json!({"model":p["model"]}),
             cancel,
             150,
             true,
-        )?
-        .json()?;
+        )?;
+        let accepted = response.code == 202;
+        response.json()?;
+        if !accepted {
+            return Err("load_failed: unexpected acknowledgement".into());
+        }
         Ok(())
     }
 
@@ -326,9 +408,10 @@ impl Session {
                 self.details["state"] = data["state"].clone();
                 return Ok(false);
             }
-            self.details["streaming"] = data["model"]["streaming"].clone();
+            self.details["streaming"] = json!(data["model"]["streaming"].as_bool());
             self.details["version"] = data["version"].clone();
             self.details["n_ctx"] = data["model"]["n_ctx"].clone();
+            expert_mode(p, &self.details["streaming"])?;
         }
         if !self.details["n_ctx"].as_u64().is_some_and(|n| n > 0) {
             return Err("invalid_context_size".into());
@@ -351,8 +434,30 @@ impl Session {
             if Instant::now() >= deadline {
                 return Err("timeout".into());
             }
-            emit("model.state", self.status(false));
+            emit("model.state", self.status(None));
             thread::sleep(Duration::from_millis(250))
+        }
+        // A server that doesn't understand ?cached could perform measurements.
+        // Query only documented versions after a confirmed automatic load.
+        if !self.native()
+            && self.profile["mode"] == "auto"
+            && matches!(self.details["version"].as_str(), Some("0.57.1" | "0.51.2"))
+        {
+            self.details["plan"] = match self.server.api.request(
+                "GET /api/plan?cached=1",
+                Value::Null,
+                cancel,
+                2,
+                true,
+            ) {
+                Ok(response) if response.code == 409 => json!({"state":"busy"}),
+                Ok(response) => match response.json() {
+                    Ok(plan) => plan_sample(&plan, &self.profile["model"]),
+                    Err(_) => json!({"state":"unavailable"}),
+                },
+                Err(_) => json!({"state":"unavailable"}),
+            };
+            check(cancel)?;
         }
         Ok(())
     }
@@ -368,7 +473,7 @@ impl Session {
             return Err("not_ready".into());
         }
         let p = &self.profile;
-        self.ready()?;
+        self.ready(cancel)?;
         check(cancel)?;
         apply_sampling(&mut body, p)?;
         body["model"] = p["preset"].clone();
@@ -425,7 +530,7 @@ impl Session {
                 emit(kind, data)
             }
             if clock.elapsed().as_secs() >= 1 {
-                emit("metrics.sample", self.status(false));
+                emit("metrics.sample", self.status(None));
                 clock = Instant::now();
             }
         });
@@ -435,7 +540,7 @@ impl Session {
         if let Some(record) = trace {
             record("response", &answer);
         }
-        emit("metrics.sample", self.status(true));
+        emit("metrics.sample", self.status(Some(cancel)));
         check(cancel)?;
         Ok(answer)
     }
@@ -477,7 +582,7 @@ impl Engine {
             if session.server.running() && same_load(&session.profile, profile) {
                 let ready = session.verify(cancel).and_then(|ok| {
                     if ok {
-                        session.ready()
+                        session.ready(cancel)
                     } else {
                         Err("not_ready".into())
                     }
@@ -490,7 +595,7 @@ impl Engine {
                         return Ok(());
                     }
                     Err(e) => {
-                        let status = session.status(false);
+                        let status = session.status(None);
                         self.failed(&e, status, emit);
                         return Err(e);
                     }
@@ -504,7 +609,8 @@ impl Engine {
         let mut details = json!({"state":"loading","generation":self.generation,"engine":profile["engine"],"preset":profile["preset"],"mode":profile["mode"],"model":profile["model"]});
         let launched = (|| {
             if profile["mode"] != "cpu" {
-                let cards = devices::cuda_devices().ok_or("gpu_telemetry_unavailable")?;
+                let cards =
+                    devices::cuda_devices_cancel(cancel).ok_or("gpu_telemetry_unavailable")?;
                 let plan = devices::budget(profile, &cards)?;
                 details
                     .as_object_mut()
@@ -529,8 +635,10 @@ impl Engine {
             profile: profile.clone(),
             details,
         };
-        emit("model.state", session.status(false));
-        let initialized = session.init(cancel, emit).and_then(|_| session.ready());
+        emit("model.state", session.status(None));
+        let initialized = session
+            .init(cancel, emit)
+            .and_then(|_| session.ready(cancel));
         if cancel.load(Ordering::Acquire) || matches!(&initialized,Err(e) if e=="cancelled") {
             session.cancel();
             drop(session);
@@ -545,7 +653,7 @@ impl Engine {
             }
             Err(e) => {
                 let error = session.server.failure(&e);
-                let status = session.status(false);
+                let status = session.status(None);
                 drop(session);
                 self.failed(&error, status, emit);
                 Err(error)
@@ -566,7 +674,7 @@ impl Engine {
         if let Err(e) = &result {
             if !e.starts_with("context_full") {
                 let error = session.server.failure(e);
-                let status = session.status(false);
+                let status = session.status(None);
                 self.failed(&error, status, emit);
                 return Err(error);
             }
@@ -580,7 +688,7 @@ impl Engine {
     pub fn status(&self) -> Value {
         self.session
             .as_ref()
-            .map(|s| s.status(false))
+            .map(|s| s.status(None))
             .or_else(|| self.failure.clone())
             .unwrap_or_else(|| json!({"state":"empty","generation":self.generation}))
     }
@@ -721,6 +829,47 @@ mod tests {
         let result = engine.load(&Value::Null, &AtomicBool::new(true), &mut |_, _| panic!());
         assert_eq!(result.unwrap_err(), "cancelled");
         assert_eq!(engine.status(), json!({"state":"empty","generation":0}));
+    }
+
+    #[test]
+    fn manual_expert_streaming_requires_confirmation_auto_observes_the_actual_mode() {
+        for mode in ["cpu", "hybrid"] {
+            let profile = json!({"mode":mode,"moe_stream":true});
+            assert_eq!(
+                expert_mode(&profile, &json!(false)).unwrap_err(),
+                "streaming_declined"
+            );
+            assert_eq!(
+                expert_mode(&profile, &Value::Null).unwrap_err(),
+                "streaming_unconfirmed"
+            );
+            expert_mode(&profile, &json!(true)).unwrap();
+        }
+        expert_mode(&json!({"mode":"auto","moe_stream":true}), &json!(false)).unwrap();
+        expert_mode(&json!({"mode":"cpu","moe_stream":false}), &json!(false)).unwrap();
+    }
+
+    #[test]
+    fn cached_plan_must_belong_to_the_active_model_and_stays_separate_from_actual_mode() {
+        let path = json!("/test/model");
+        let plan = json!({"available":true,"model":path,"from_last_load":true,"regime":"fits","streaming_declined":true,
+            "decline_reason":"fits in memory","args":["private"],"values":{"cache-mb":128,"device-cache-mb":0,"gpu-layers":5}});
+        let sample = plan_sample(&plan, &path);
+        assert_eq!(sample["state"], "cached");
+        assert_eq!(sample["streaming_declined"], true);
+        assert_eq!(sample["ram_expert_mib"], 128);
+        assert_eq!(sample["gpu_expert_mib"], 0);
+        assert!(sample.get("streaming").is_none());
+        assert!(sample.get("args").is_none());
+        assert_eq!(plan_sample(&plan, &json!("/other"))["state"], "unconfirmed");
+        assert_eq!(
+            plan_sample(&json!({"available":true,"none":true}), &path)["state"],
+            "none"
+        );
+        assert_eq!(
+            plan_sample(&json!({"available":false}), &path)["state"],
+            "unavailable"
+        );
     }
 
     #[test]

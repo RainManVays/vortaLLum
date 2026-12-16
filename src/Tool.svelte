@@ -40,12 +40,14 @@
       ? args.todos.filter((item: unknown) => typeof (item as { content?: string })?.content === 'string')
       : [],
   )
+  const autoOpen = $derived(pending || todos.length > 0 || name === 'ask_user_question')
+  let expanded = $state(false)
   let lines = $derived(diff?.split('\n') ?? [])
   const label = $derived(fileResultLabel(t, name, status, result) ?? statusLabel(t, status))
 </script>
 
 <div class="panel tool" class:pending>
-  <details open={pending || todos.length > 0 || name === 'ask_user_question'}>
+  <details open={autoOpen} ontoggle={(e) => (expanded = e.currentTarget.open)}>
     <summary>
       <span class="row">
         {#if diff}<FilePenLine />{:else}<FileText />{/if}
@@ -57,61 +59,66 @@
         </span>
       </span>
     </summary>
-    {#if decision === 'allow_once'}<p class="sub">{t('Разрешено один раз', 'Allowed once')}</p>
-    {:else if decision === 'read'}<p class="sub">
-        {t('Чтение разрешено в этом чате', 'Reading allowed in this chat')}
-      </p>{/if}
-    {#if diff}
-      <pre class="diff">{#each lines as line}<span
-            class:plus={line.startsWith('+')}
-            class:minus={line.startsWith('-')}>{line || ' '}</span
-          >{/each}</pre>
-    {/if}
-    {#if command}
-      {#if pending}<p>
-          {t('Рабочая папка', 'Working directory')} <code>{visible(workspace)} → /work</code> · 30 {t(
-            'с',
-            's',
-          )}
-        </p>
-        <p>
-          {t(
-            'Команда может читать всю папку, включая скрытые файлы. Сеть и запись в проект отключены. Вывод получит модель.',
-            'The command can read the entire folder including hidden files. Network and project writes are disabled. The model receives the output.',
-          )}
+    {#if expanded || autoOpen}
+      {#if decision === 'allow_once'}<p class="sub">{t('Разрешено один раз', 'Allowed once')}</p>
+      {:else if decision === 'read'}<p class="sub">
+          {t('Чтение разрешено в этом чате', 'Reading allowed in this chat')}
         </p>{/if}
-      {#if missingCode}
-        <p class="error">{t('Сведения о коде недоступны.', 'Code unavailable.')}</p>
-      {:else}
-        {#if custom}<p>
-            {t('Фиксированный код', 'Fixed code')} · {runner === 'run_python' ? 'Python 3' : 'Bash'}
-          </p>{/if}
-        <pre dir="ltr">{visible(custom ? code : (args?.command ?? args?.code))}</pre>
+      {#if diff}
+        <pre class="diff">{#each lines as line}<span
+              class:plus={line.startsWith('+')}
+              class:minus={line.startsWith('-')}>{line || ' '}</span
+            >{/each}</pre>
       {/if}
-    {:else if web}
-      {#if pending}<p>
-          {t('Внешний запрос по HTTPS. Лимит ответа 2 МиБ.', 'External HTTPS request. Response limit 2 MiB.')}
-        </p>{/if}
-      {#if name === 'web_search'}<pre dir="ltr">html.duckduckgo.com{String.fromCharCode(10)}{visible(
-            args?.query,
-          )}</pre>
-      {:else}<pre dir="ltr">{visible(args?.url)}</pre>{/if}
-      {#if name === 'download_file'}<p>
-          {t('Создать файл', 'Create file')}
-          <code>{workspace ? visible(workspace) + '/' : ''}{visible(args?.path)}</code>
-        </p>{/if}
-    {:else if todos.length}
-      {#each todos as item}
-        <p class:good={item.status === 'completed'}>
-          {item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '◉' : '○'}
-          {item.content}
-          {#if item.status === 'in_progress'}
-            · {t('В работе', 'In progress')}{/if}
-        </p>
-      {/each}
-    {:else if name === 'ask_user_question' && args?.question}<p>{visible(args.question)}</p>
-    {:else}<pre>{visible(JSON.stringify(args, null, 2))}</pre>{/if}
-    {#if result && !todos.length}<pre>{result}</pre>{/if}
+      {#if command}
+        {#if pending}<p>
+            {t('Рабочая папка', 'Working directory')} <code>{visible(workspace)} → /work</code> · 30 {t(
+              'с',
+              's',
+            )}
+          </p>
+          <p>
+            {t(
+              'Команда может читать всю папку, включая скрытые файлы. Сеть и запись в проект отключены. Вывод получит модель.',
+              'The command can read the entire folder including hidden files. Network and project writes are disabled. The model receives the output.',
+            )}
+          </p>{/if}
+        {#if missingCode}
+          <p class="error">{t('Сведения о коде недоступны.', 'Code unavailable.')}</p>
+        {:else}
+          {#if custom}<p>
+              {t('Фиксированный код', 'Fixed code')} · {runner === 'run_python' ? 'Python 3' : 'Bash'}
+            </p>{/if}
+          <pre dir="ltr">{visible(custom ? code : (args?.command ?? args?.code))}</pre>
+        {/if}
+      {:else if web}
+        {#if pending}<p>
+            {t(
+              'Внешний запрос по HTTPS. Лимит ответа 2 МиБ.',
+              'External HTTPS request. Response limit 2 MiB.',
+            )}
+          </p>{/if}
+        {#if name === 'web_search'}<pre dir="ltr">html.duckduckgo.com{String.fromCharCode(10)}{visible(
+              args?.query,
+            )}</pre>
+        {:else}<pre dir="ltr">{visible(args?.url)}</pre>{/if}
+        {#if name === 'download_file'}<p>
+            {t('Создать файл', 'Create file')}
+            <code>{workspace ? visible(workspace) + '/' : ''}{visible(args?.path)}</code>
+          </p>{/if}
+      {:else if todos.length}
+        {#each todos as item}
+          <p class:good={item.status === 'completed'}>
+            {item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '◉' : '○'}
+            {item.content}
+            {#if item.status === 'in_progress'}
+              · {t('В работе', 'In progress')}{/if}
+          </p>
+        {/each}
+      {:else if name === 'ask_user_question' && args?.question}<p>{visible(args.question)}</p>
+      {:else}<pre>{visible(JSON.stringify(args, null, 2))}</pre>{/if}
+      {#if result && !todos.length}<pre>{result}</pre>{/if}
+    {/if}
   </details>
   {#if pending && decide}
     <footer>

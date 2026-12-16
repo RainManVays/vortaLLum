@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { extname } from 'node:path'
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' })
-try {
+checks: try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 760 }, locale: 'ru-RU' })
   const errors = []
   page.setDefaultTimeout(5000)
@@ -21,7 +21,7 @@ try {
     assert.equal(url.host, 'ui.local')
     const file = url.pathname === '/' ? '/index.html' : url.pathname
     await route.fulfill({
-      body: await readFile('dist' + file),
+      body: await readFile((process.env.UI_DIST || 'dist') + file),
       contentType: {
         '.css': 'text/css',
         '.html': 'text/html',
@@ -116,6 +116,46 @@ try {
       updated_at: Date.now() / 1000,
     }
     const status = (window.mockStatus = { state: 'empty' })
+    if (location.search === '?experts') {
+      Object.assign(chat.settings, { engine: 'bigmoe', mode: 'auto' })
+      Object.assign(profiles.common, { engine: 'bigmoe', mode: 'auto' })
+      Object.assign(status, {
+        state: 'ready',
+        preset: settings.preset,
+        engine: 'bigmoe',
+        mode: 'auto',
+        streaming: false,
+        plan: {
+          state: 'cached',
+          regime: 'fits',
+          streaming_declined: true,
+          decline_reason: 'fits in memory',
+          ram_expert_mib: 128,
+          gpu_expert_mib: 0,
+          gpu_layers: 5,
+        },
+      })
+      const bmoe = {
+        prefill_read_mib: 30,
+        read_mib: 17.5,
+        cache_hit_pct: 0,
+        cache_budget_mib: 128,
+        cache_resident_mib: 32,
+        cache_evictions: 7,
+        cache_rereads: 0,
+        flash_wait_s_tok: 0.003,
+      }
+      chat.messages.push({
+        role: 'assistant',
+        content: 'Two calls',
+        usage: {
+          calls: [
+            { cache_n: 22, bmoe },
+            { cache_n: 0, bmoe: { cache_hit_pct: 72.5 } },
+          ],
+        },
+      })
+    }
     let wizard =
       location.search === '?setup'
         ? {
@@ -183,6 +223,16 @@ try {
           listeners.set(++lastId, { event, handler })
           return lastId
         }
+        if (window.stressOps?.[op])
+          return window.stressOps[op](args, {
+            chat,
+            listeners,
+            models,
+            settings,
+            profiles,
+            tool_names,
+            status,
+          })
         switch (op) {
           case 'last_working_profile':
             return {
@@ -228,6 +278,11 @@ try {
           case 'help_me':
             window.helpRequest = args
             return { answer: 'Проверка помощи прошла.' }
+          case 'diagnostic_report':
+            return JSON.stringify({ client: 'test', os: 'linux' })
+          case 'save_diagnostic_report':
+            window.diagnosticReport = args.report
+            return '/tmp/report.json'
           case 'log_path':
             return '/test/logs'
           case 'hardware':
@@ -247,7 +302,9 @@ try {
               buffers_mib: 512,
               ram_mib: 3336,
               vram_mib: 0,
-              warnings: [],
+              budget_mib: window.lowRam ? 2312 : 8192,
+              deficit_mib: window.lowRam ? 1024 : 0,
+              warnings: window.lowRam ? ['ram_low'] : [],
               errors: [],
             }
           case 'scan_skills':
@@ -420,6 +477,18 @@ try {
                 },
               })
             window.seq = 2
+            if (
+              [
+                'streaming_declined',
+                'streaming_unconfirmed',
+                'worker_unavailable',
+                'empty_reply',
+                'reasoning_limit',
+              ].includes(args.text)
+            ) {
+              send(6, args.run_id, { status: 'failed', error: args.text })
+              return { run_id: args.run_id }
+            }
             if (args.text === 'Overflow') {
               chat.draft = args.text
               send(6, args.run_id, { status: 'failed', error: 'context_full: 8700 + 1024 > 8192' })
@@ -531,6 +600,12 @@ try {
       assert.deepEqual(overflow, [], name + ' · ' + width + ' · ' + overflow)
     }
     await page.setViewportSize({ width: 1180, height: 760 })
+  }
+  if (process.env.UI_STRESS) {
+    const { stress } = await import('./check-stress.mjs')
+    await stress(page, Number(process.env.UI_STRESS))
+    assert.deepEqual(errors, [])
+    break checks
   }
   await page.goto('https://ui.local/?setup')
   const wizard = page.getByRole('dialog', { name: 'Первый запуск' })
@@ -681,6 +756,13 @@ try {
   await capture('prompts')
   await checkWidths('prompts')
   await click('Агент и доступ')
+  const agentSwitch = page.getByRole('checkbox', { name: 'Агент в этом чате' })
+  const toolSummary = page.locator('.summary').getByText(/Доступно для запроса/)
+  await toolSummary.filter({ hasText: /0 \/ 15/ }).waitFor()
+  await agentSwitch.check()
+  await toolSummary.filter({ hasText: /2 \/ 15/ }).waitFor()
+  await agentSwitch.uncheck()
+  await toolSummary.filter({ hasText: /0 \/ 15/ }).waitFor()
   const langs = page.getByRole('checkbox', { name: 'glob' })
   await langs.uncheck()
   await capture('tools')
@@ -749,6 +831,7 @@ try {
   await page.getByText('Чем могу помочь?').waitFor()
   assert.match(await page.locator('.top .model').innerText(), /1.5B/)
   assert.equal(await page.evaluate(() => window.savedProfiles.overrides['qwen3.5-0.8b-q8'].temperature), 0.45)
+  await page.evaluate(() => (window.lowRam = true))
   await click('Модели')
   const sidebar = await page.locator('.list button').allInnerTexts()
   for (const [i, n] of [8192, 16384, 4096].entries())
@@ -757,7 +840,17 @@ try {
   await threads.fill('4')
   await click('Авто · 16')
   assert.equal(await threads.inputValue(), '16')
-  await click('BigMoeOnEdge')
+  await page.getByText(/Дефицит 1 ГиБ/).waitFor()
+  await click('Уменьшить контекст')
+  assert.equal(await ctx.evaluate((el) => el === document.activeElement), true)
+  await click('Выбрать другую модель')
+  assert.equal(await page.locator('.find input').evaluate((el) => el === document.activeElement), true)
+  await page.evaluate(() => (window.lowRam = false))
+  await click('Настроить BigMoeOnEdge')
+  assert.equal(
+    await page.getByRole('button', { name: 'BigMoeOnEdge', exact: true }).getAttribute('aria-pressed'),
+    'true',
+  )
   await click('Гибрид')
   const budget = field('Цель VRAM')
   await page.waitForFunction(() => document.querySelector('input[max="16384"]'))
@@ -836,6 +929,14 @@ try {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
   }
+  await click('Диагностический отчёт')
+  const reportDialog = page.getByRole('dialog', { name: 'Диагностический отчёт' })
+  const reportPreview = await reportDialog.locator('pre').textContent()
+  assert.deepEqual(JSON.parse(reportPreview), { client: 'test', os: 'linux' })
+  await click('Сохранить JSON')
+  await page.waitForFunction(() => window.diagnosticReport)
+  assert.equal(await page.evaluate(() => window.diagnosticReport), reportPreview)
+  if (await reportDialog.isVisible()) await page.keyboard.press('Escape')
   await click('Внешний вид')
   await chatSize.press('ArrowRight')
   await uiSize.press('ArrowRight')
@@ -938,6 +1039,7 @@ try {
   await capture('answer')
   const stats = page.locator('.token-stats').last()
   await stats.locator('summary').click()
+  await stats.locator('.body').waitFor()
   assert.match(await stats.innerText(), /Свободно сверх резерва/)
   assert.match(await stats.innerText(), /Старые ходы вне окна/)
   assert.match(await stats.innerText(), /200 ток\/с/)
@@ -1136,10 +1238,17 @@ try {
   await page.evaluate(() => window.finishCards())
   await cards.getByText('Нужен текстовый файл до 64 КиБ').waitFor()
   assert.deepEqual(await cards.locator('.sub').allInnerTexts(), [
-    'Файл не найден', 'Фрагмент', 'Есть фрагменты', 'Готово', 'Нужен текстовый файл до 64 КиБ',
+    'Файл не найден',
+    'Фрагмент',
+    'Есть фрагменты',
+    'Готово',
+    'Нужен текстовый файл до 64 КиБ',
   ])
   assert.equal(await page.locator('.tool details[open]').count(), 0)
-  const excerpt = page.locator('.tool').nth(1).getByText(/PRIVATE_TEXT/)
+  const excerpt = page
+    .locator('.tool')
+    .nth(1)
+    .getByText(/PRIVATE_TEXT/)
   assert.equal(await excerpt.isVisible(), false)
   await cards.nth(1).click()
   await excerpt.waitFor()
@@ -1150,9 +1259,41 @@ try {
   await cards.getByText('File not found').waitFor()
   await cards.getByText('Excerpt', { exact: true }).waitFor()
   await cards.getByText('Includes excerpts').waitFor()
+  await page.goto('https://ui.local/?experts')
+  await stats.locator('summary').click()
+  const traffic = stats.locator('.experts')
+  await traffic.first().waitFor()
+  const firstCall = (await traffic.first().innerText()).replace(/\s+/g, ' ')
+  for (const value of ['30 МиБ', '17,5 МиБ', '0 %', '3 мс/токен'])
+    assert(firstCall.includes(value), firstCall)
+  assert.match(await traffic.last().innerText(), /72,5 %/)
+  assert.doesNotMatch(await traffic.last().innerText(), /Прочитано/)
+  await click('Диагностика')
+  const metrics = page.locator('.model-detail')
+  await metrics.getByText('Выключена', { exact: true }).waitFor()
+  for (const value of ['SSE', 'Сохранённый план', 'fits in memory', '128 МиБ', '0 МиБ'])
+    assert((await metrics.innerText()).includes(value), value)
+  await capture('expert-diagnostics')
+  await page.keyboard.press('Escape')
+  await composer.fill('streaming_declined')
+  await click('Отправить')
+  await page
+    .locator('.banner')
+    .getByText(/отклонил подгрузку экспертов/)
+    .waitFor()
+  await click('Настройки')
+  await click('Внешний вид')
+  await click('English')
+  await click('Save')
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('streaming_unconfirmed')
+  await click('Send')
+  await page
+    .locator('.banner')
+    .getByText(/did not confirm expert streaming/)
+    .waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, logo, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',
+    'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, diagnostic report, BigMoeOnEdge telemetry, memory shortfall, logo, file cards, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',
   )
 } finally {
   await browser.close()

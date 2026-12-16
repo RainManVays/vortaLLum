@@ -1,7 +1,10 @@
 use serde_json::{json, Value};
 use std::{
     fs,
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -26,13 +29,13 @@ struct Sample {
     taken: Option<u128>,
 }
 impl Sample {
-    fn sample(state: &Mutex<Self>, pid: u32, gpu: &str) {
+    fn sample(state: &Mutex<Self>, pid: u32, gpu: &str, cancel: &AtomicBool) {
         let taken = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| d.as_millis());
-        let vram = crate::devices::process_memory(pid, gpu);
-        let free = crate::devices::cuda_devices().and_then(|devices| {
+        let vram = crate::devices::process_memory(pid, gpu, cancel);
+        let free = crate::devices::cuda_devices_cancel(cancel).and_then(|devices| {
             let g = devices.iter().find(|g| g["id"] == gpu)?;
             g["free_mib"]
                 .as_u64()
@@ -51,7 +54,9 @@ impl Sample {
 
 pub struct Metrics {
     data: Arc<Mutex<Sample>>,
-    _stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<()>,
+    cancelled: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
     pid: u32,
     gpu: Option<String>,
 }
@@ -59,28 +64,33 @@ impl Metrics {
     pub fn new(pid: u32, gpu: Option<&str>) -> Self {
         let (tx, rx) = mpsc::channel();
         let data = Arc::new(Mutex::new(Sample::default()));
-        if let Some(id) = gpu.map(str::to_owned) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker = gpu.map(|id| {
+            let id = id.to_owned();
+            let cancel = cancelled.clone();
             let state = data.clone();
             thread::spawn(move || {
                 while matches!(
                     rx.recv_timeout(Duration::from_millis(800)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
-                    Sample::sample(&state, pid, &id);
+                    Sample::sample(&state, pid, &id, &cancel);
                 }
-            });
-        }
+            })
+        });
         Self {
             data,
-            _stop: tx,
+            stop: tx,
+            cancelled,
+            worker,
             pid,
             gpu: gpu.map(str::to_owned),
         }
     }
-    pub fn record(&self, obj: &mut Value, refresh: bool) {
+    pub fn record(&self, obj: &mut Value, refresh: Option<&AtomicBool>) {
         obj["ram_mib"] = json!(ram(self.pid));
-        if let Some(id) = self.gpu.as_ref().filter(|_| refresh) {
-            Sample::sample(&self.data, self.pid, id);
+        if let (Some(id), Some(cancel)) = (self.gpu.as_ref(), refresh) {
+            Sample::sample(&self.data, self.pid, id, cancel);
         }
         if let Ok(data) = self.data.lock() {
             if self.gpu.is_some() {
@@ -89,6 +99,16 @@ impl Metrics {
             }
             obj["vram_mib"] = json!(data.vram);
             obj["peak_vram_mib"] = json!(data.peak);
+        }
+    }
+}
+
+impl Drop for Metrics {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }

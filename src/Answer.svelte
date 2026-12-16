@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { Check, Copy, Code, Text } from 'lucide-svelte'
   import type { T } from './help'
   import { markdown, copy } from './markdown'
@@ -7,25 +8,39 @@
   let raw = $state(false)
   let result = $state('')
   let answer = $state<HTMLDivElement>()
+  let timer: ReturnType<typeof setTimeout>
+  let disposed = false
+  onDestroy(() => {
+    disposed = true
+    clearTimeout(timer)
+  })
   const copyText = $derived(t('Копировать', 'Copy'))
   const toggle = $derived(raw ? 'Markdown' : t('Исходник', 'Source'))
   $effect(() => {
     if (!answer || streaming || raw) return
+    void text
     const code = answer.querySelectorAll('pre')
     const label = copyText
     const buttons = Array.from(code, (el) => {
-      const content = el.innerText
+      let reset: ReturnType<typeof setTimeout>
       const btn = document.createElement('button')
       btn.className = 'copy-code'
       btn.textContent = label
       btn.onclick = async () => {
-        btn.textContent = (await copy(content)) ? '✓' : t('Ошибка', 'Failed')
-        setTimeout(() => (btn.textContent = label), 1600)
+        const ok = await copy(el.textContent ?? '')
+        if (!btn.isConnected) return
+        clearTimeout(reset)
+        btn.textContent = ok ? '✓' : t('Ошибка', 'Failed')
+        reset = setTimeout(() => (btn.textContent = label), 1600)
       }
       el.before(btn)
-      return btn
+      return () => {
+        clearTimeout(reset)
+        btn.onclick = null
+        btn.remove()
+      }
     })
-    return () => buttons.forEach((b) => b.remove())
+    return () => buttons.forEach((cleanup) => cleanup())
   })
 </script>
 
@@ -41,8 +56,11 @@
       aria-label={copyText}
       title={copyText}
       onclick={async () => {
-        result = (await copy(text)) ? '✓' : t('Ошибка', 'Failed')
-        setTimeout(() => (result = ''), 1600)
+        const ok = await copy(text)
+        if (disposed) return
+        clearTimeout(timer)
+        result = ok ? '✓' : t('Ошибка', 'Failed')
+        timer = setTimeout(() => (result = ''), 1600)
       }}
       >{#if result === '✓'}<Check />{:else}<Copy />{/if}</button
     >

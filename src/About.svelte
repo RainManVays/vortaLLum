@@ -5,6 +5,7 @@
   import license from '../LICENSE?raw'
   import changes from '../CHANGELOG.md?raw'
   import type { T } from './help'
+  import { api } from './backend'
   import { copy } from './markdown'
 
   let { t }: { t: T } = $props()
@@ -14,6 +15,51 @@
   let copied = $state<boolean>()
   const commit = $derived(buildInfo.commit ?? t('Недоступен', 'Unavailable'))
   const details = $derived(['vortaLLum ' + buildInfo.version, buildInfo.date, 'Git ' + commit].join('\n'))
+
+  let preview: HTMLDialogElement
+  let report = $state('')
+  let status = $state('')
+  let busy = $state(false)
+  const title = $derived(t('Диагностический отчёт', 'Diagnostic report'))
+
+  async function diagnose() {
+    busy = true
+    report = ''
+    status = t('Сбор сведений…', 'Collecting details…')
+    preview.showModal()
+    try {
+      report = await api<string>('diagnostic_report')
+      status = ''
+    } catch {
+      status = t('Не удалось собрать сведения', 'Could not collect details')
+    } finally {
+      busy = false
+    }
+  }
+
+  async function save() {
+    busy = true
+    status = ''
+    try {
+      const path = await api<string | null>('save_diagnostic_report', { report })
+      if (path) status = t('Сохранено в ', 'Saved to ') + path
+    } catch (e) {
+      status = String(e) === 'target_exists'
+        ? t('Файл уже существует. Выберите другое имя.', 'File exists. Choose another name.')
+        : String(e) === 'stale_decision'
+          ? t('Откройте отчёт заново.', 'Reopen the report.')
+          : t('Не удалось сохранить отчёт', 'Could not save report')
+    } finally {
+      busy = false
+    }
+  }
+
+  function dismiss(event: MouseEvent) {
+    const target = event.currentTarget as HTMLDialogElement
+    const box = target.getBoundingClientRect()
+    if (event.target === target && (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom)) target.close()
+  }
 
   function open(file: keyof typeof files) {
     opened = file
@@ -54,9 +100,26 @@
     ><FileText />CHANGELOG.md</button
   >
   <button type="button" aria-haspopup="dialog" onclick={() => open('LICENSE')}><FileText />LICENSE</button>
+  <button type="button" aria-haspopup="dialog" disabled={busy} onclick={diagnose}><FileText />{title}</button>
 </div>
 
-<dialog bind:this={dialog} aria-label={opened}>
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (native Esc) -->
+<dialog bind:this={preview} aria-label={title} onclick={dismiss}>
+  <header>
+    <h2>{title}</h2>
+    <button class="icon" type="button" aria-label={t('Закрыть', 'Close')} onclick={() => preview.close()}><X /></button>
+  </header>
+  <p>{t('Отчёт сохраняется локально. Переписка, пути к файлам и журналы в него не входят.',
+        'Saved locally. Messages, file paths and logs are excluded.')}</p>
+  {#if report}
+    <pre>{report}</pre>
+    <button type="button" disabled={busy} onclick={save}>{t('Сохранить JSON', 'Save JSON')}</button>
+  {/if}
+  <p role="status">{status}</p>
+</dialog>
+
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (native Esc) -->
+<dialog bind:this={dialog} aria-label={opened} onclick={dismiss}>
   <header>
     <h2>{opened}</h2>
     <button class="icon" type="button" aria-label={t('Закрыть', 'Close')} onclick={() => dialog.close()}

@@ -249,7 +249,15 @@ pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value 
             _ => (),
         }
     }
+    let available = hw["ram_available_mib"].as_u64();
+    let combined = available
+        .zip(budget)
+        .map(|(free, gpu)| free.saturating_sub(ram_reserve).saturating_add(gpu));
+    let deficit = ram
+        .zip(available)
+        .map(|(required, free)| required.saturating_add(ram_reserve).saturating_sub(free));
     json!({"ok":errors.is_empty(),"approximate":true,"weights_mib":weights,
+        "budget_mib":combined,"deficit_mib":deficit,
         "context_mib":context,"buffers_mib":buffers,"ram_mib":ram,"ram_reserve_mib":ram_reserve,
         "vram_mib":vram,"vram_budget_mib":budget,"reserve_mib":if gpu{settings["reserve_mib"].as_u64()}else{Some(0)},
         "warnings":warnings,"errors":errors})
@@ -287,6 +295,24 @@ mod tests {
             &json!({"ram_available_mib":1024}),
         );
         assert_eq!(cpu["ram_mib"], 3072);
+        assert_eq!(cpu["deficit_mib"], 3072);
+        assert_eq!(cpu["budget_mib"], 0);
+        assert!(data["deficit_mib"].is_null());
         assert_eq!(cpu["warnings"][0], "ram_low");
+    }
+
+    #[test]
+    fn hybrid_uses_free_memory_and_both_reserves_once() {
+        let settings = json!({"engine":"native","mode":"hybrid","reserve_mib":512,"vram_target_mib":4096,"context":4096});
+        let hw = json!({"ram_available_mib":4096,"gpus":[{
+            "id":"GPU-01234567-89ab-cdef-0123-456789abcdef","cuda":true,"total_mib":8192,"free_mib":3072
+        }]});
+        let exact = estimate(4608 << 20, &settings, &hw);
+        assert_eq!(exact["budget_mib"], 5632, "{exact}");
+        assert_eq!(exact["deficit_mib"], 0);
+        assert_eq!(estimate(5120 << 20, &settings, &hw)["deficit_mib"], 512);
+        let mut shared = hw;
+        shared["gpus"][0]["shared"] = true.into();
+        assert!(estimate(5120 << 20, &settings, &shared)["budget_mib"].is_null());
     }
 }

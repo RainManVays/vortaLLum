@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod agent;
 mod attachments;
+mod child_io;
 mod demo;
 mod history;
 mod registry;
@@ -16,7 +17,7 @@ pub use registry::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -154,12 +155,20 @@ fn read_chat(tx: &Transaction, id: &str) -> Result<Value> {
             json_object('preset',json_extract(r.settings,'$.preset'),
               'engine',json_extract(r.settings,'$.engine'),'context',json_extract(r.settings,'$.context')) END, m.seq,m.created_at,t.decision
           FROM messages m JOIN runs r ON r.id=m.run_id
-          LEFT JOIN tool_calls t ON t.message_seq=m.seq WHERE r.chat_id=?1 ORDER BY m.seq",
+          LEFT JOIN tool_calls t ON t.message_seq=m.seq
+          WHERE m.seq IN (
+              SELECT seq FROM messages m2 JOIN runs r2 ON r2.id=m2.run_id WHERE r2.chat_id=?1
+          ) ORDER BY m.seq",
     )?;
     let mut rows = q.query([id])?;
     let mut messages = vec![];
     while let Some(row) = rows.next()? {
-        let mut msg: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let mut msg: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if !matches!(msg["role"].as_str(), Some("user" | "assistant" | "tool"))
+            || !msg["content"].is_string()
+        {
+            return Err("invalid_message".into());
+        }
         msg["run_id"] = row.get::<_, String>(1)?.into();
         msg["run_status"] = row.get::<_, String>(2)?.into();
         msg["created_at"] = row.get::<_, i64>(6)?.into();
@@ -184,7 +193,7 @@ fn read_chat(tx: &Transaction, id: &str) -> Result<Value> {
             }
         }
         msg["attachments"] = if msg["role"] == "user" {
-            attachments::message_files(tx, row.get(5)?)?
+            attachments::message_files(tx, id, row.get(5)?)?
         } else {
             json!([])
         };
@@ -192,6 +201,40 @@ fn read_chat(tx: &Transaction, id: &str) -> Result<Value> {
     }
     chat["messages"] = Value::Array(messages);
     Ok(chat)
+}
+
+// Early releases could leave a 0644 SQLite file in a private directory.
+// Restrict permissions on the verified descriptor, never through an alias.
+fn protect_database(path: &Path) -> Result<()> {
+    let before = path.symlink_metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err("unsafe_database_permissions".into());
+    }
+    if before.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || before.dev() != meta.dev()
+        || before.ino() != meta.ino()
+        || meta.mode() & 0o600 != 0o600
+    {
+        return Err("unsafe_database_permissions".into());
+    }
+    if meta.len() != 0 {
+        let mut header = [0u8; 16];
+        file.read_exact_at(&mut header, 0)?;
+        if &header != b"SQLite format 3\0" {
+            return Err("invalid_database".into());
+        }
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
 }
 
 fn snapshot_before_migration(conn: &Connection, path: &Path, extension: &str) -> Result<()> {
@@ -228,14 +271,20 @@ impl Store {
                 .open(path)
             {
                 Ok(_) => (),
-                Err(e)
-                    if e.kind() == ErrorKind::AlreadyExists
-                        && path.symlink_metadata()?.is_file() => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => protect_database(path)?,
                 Err(e) => return Err(e.into()),
             }
         }
-        let mut conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        // Treat the supplied path literally. SQLite URI parameters must not
+        // change the flags or redirect a private history into another file.
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut conn = Connection::open_with_flags(path, flags)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+        )?;
         let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
         if matches!(version, 1 | 2) {
             let has_profiles = conn.query_row(

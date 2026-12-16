@@ -57,6 +57,28 @@ impl Tokens {
                 }
             }
         }
+        // Expert-cache counters describe disk/device traffic. Keep these
+        // separate from the prompt token cache and ignore sentinel negatives.
+        if !self.native && data["summary"].is_object() {
+            for field in [
+                "prefill_read_mib",
+                "read_mib",
+                "cache_hit_pct",
+                "cache_resident_mib",
+                "cache_budget_mib",
+                "cache_evictions",
+                "cache_rereads",
+                "flash_wait_s_tok",
+            ] {
+                let metric = &data["summary"][field];
+                if metric
+                    .as_f64()
+                    .is_some_and(|n| n >= 0.0 && (field != "cache_hit_pct" || n <= 100.0))
+                {
+                    v["bmoe"][field] = metric.clone();
+                }
+            }
+        }
         let t = &data["timings"];
         for key in [
             "cache_n",
@@ -118,6 +140,15 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expert_counters_are_distinct_from_cached_prompt_tokens() {
+        let mut tokens = Tokens::new(false);
+        let mut value = Value::Null;
+        tokens.update(json!({"timings":{"cache_n":45},"summary":{"cache_hit_pct":0,"read_mib":17.5,"prefill_read_mib":-1,"text":"private"}}),
+            &mut |_,v|value=v);
+        assert_eq!(value["cache_n"], 45);
+        assert_eq!(value["bmoe"], json!({"cache_hit_pct":0,"read_mib":17.5}));
+    }
     #[test]
     fn cached_prefix_progress_and_final_counts() {
         for native in [true, false] {

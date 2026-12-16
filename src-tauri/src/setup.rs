@@ -13,6 +13,7 @@ use std::{
 
 type Reply = Result<Value, String>;
 const FILE: &str = "setup.json";
+const MAX_STATE: u64 = 32 << 20;
 static SETUP: Mutex<()> = Mutex::new(());
 
 fn paths(root: &Path) -> Value {
@@ -44,13 +45,25 @@ fn read(dir: &Path) -> Reply {
     let path = dir.join(FILE);
     let bytes = match fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(mut f) => {
             use std::io::Read;
             let mut b = Vec::new();
-            f.read_to_end(&mut b).map_err(|e| e.to_string())?;
+            if !f
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_STATE)
+            {
+                return Err("setup_invalid".into());
+            }
+            (&mut f)
+                .take(MAX_STATE + 1)
+                .read_to_end(&mut b)
+                .map_err(|e| e.to_string())?;
+            if b.len() as u64 > MAX_STATE {
+                return Err("setup_invalid".into());
+            }
             b
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
@@ -62,6 +75,10 @@ fn read(dir: &Path) -> Reply {
             v["version"] == 1
                 && v["complete"].is_boolean()
                 && v["settings"].is_object()
+                && (v["servers"].is_null()
+                    || v["servers"]
+                        .as_object()
+                        .is_some_and(|map| map.values().all(Value::is_object)))
                 && v["checked"].as_u64().is_some_and(|s| s <= 4)
         })
         .ok_or_else(|| "setup_invalid".into())
@@ -69,10 +86,17 @@ fn read(dir: &Path) -> Reply {
 
 fn write(dir: &Path, value: &Value) -> Result<(), String> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
-    tmp.flush()
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    // Never commit a state that the next launch would reject. Buffering
+    // also avoids issuing a write syscall for each field of the catalog.
+    {
+        let mut writer = std::io::BufWriter::new(&mut tmp);
+        serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
+    if tmp.as_file().metadata().map_err(|e| e.to_string())?.len() > MAX_STATE {
+        return Err("setup_invalid".into());
+    }
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(dir.join(FILE)).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -86,6 +110,13 @@ fn draft(root: &Path, dir: &Path) -> Reply {
             "server":null,"hw":null,"probe":null,"models":[],"estimate":null,"error":null});
     }
     state["paths"] = paths(root);
+    for engine in ["native", "bigmoe"] {
+        for mode in ["cpu", "auto", "hybrid"] {
+            if let Some(path) = state["servers"][engine][mode]["server"].as_str() {
+                state["paths"][engine][mode] = json!(path);
+            }
+        }
+    }
     Ok(state)
 }
 
@@ -93,6 +124,9 @@ fn draft(root: &Path, dir: &Path) -> Reply {
 pub(crate) fn restart(root: &Path, dir: &Path, current: &Value) -> Result<(), String> {
     let _guard = SETUP.lock().map_err(|_| "setup_busy")?;
     let mut previous = draft(root, dir)?;
+    if previous["complete"] == true {
+        remember_server(&mut previous);
+    }
     let mut clean = catalog::defaults(root);
     for key in [
         "locale",
@@ -152,6 +186,9 @@ fn verified_path(s: &Value) -> Result<PathBuf, String> {
 
 pub(crate) fn server(dir: &Path, engine: &str, mode: &str) -> Result<Option<PathBuf>, String> {
     let s = read(dir)?;
+    if s["complete"] == true && s["servers"][engine][mode].is_object() {
+        return verified_path(&s["servers"][engine][mode]).map(Some);
+    }
     if s["complete"] == true
         && s["settings"]["engine"] == engine
         && s["probe"][mode] == true
@@ -160,6 +197,24 @@ pub(crate) fn server(dir: &Path, engine: &str, mode: &str) -> Result<Option<Path
         return verified_path(&s).map(Some);
     }
     Ok(None)
+}
+
+// Standalone installations have no development catalog. Re-running the
+// wizard for a second engine must preserve previous verified executables.
+fn remember_server(s: &mut Value) {
+    let Some(engine) = s["settings"]["engine"].as_str().map(str::to_owned) else {
+        return;
+    };
+    if !matches!(engine.as_str(), "native" | "bigmoe") {
+        return;
+    }
+    let selected = s["settings"]["mode"].clone();
+    let verified = json!({"server":s["server"],"sha256":s["sha256"]});
+    for mode in ["cpu", "auto", "hybrid"] {
+        if s["probe"][mode] == true && (selected == mode || s["servers"][&engine][mode].is_null()) {
+            s["servers"][&engine][mode] = verified.clone();
+        }
+    }
 }
 
 fn back_to(s: &mut Value, passed: u64) {
@@ -413,6 +468,7 @@ pub(crate) fn finish(
         }
     }
     commit(&s["settings"])?;
+    remember_server(&mut s);
     s["complete"] = json!(true);
     // Drop the transient catalog and inventory after the first launch.
     s["models"] = json!([]);
@@ -480,6 +536,49 @@ mod tests {
             assert_eq!(result["probe"].is_null(), expected == 1);
         }
     }
+    #[test]
+    fn rejects_corrupt_engine_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        for servers in [json!("x"), json!({"native":false})] {
+            write(
+                dir.path(),
+                &json!({"version":1,"checked":4,"complete":true,
+                "settings":{},"servers":servers}),
+            )
+            .unwrap();
+            assert_eq!(read(dir.path()).unwrap_err(), "setup_invalid");
+        }
+    }
+
+    #[test]
+    fn setup_remembers_each_engine_and_rechecks_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("llama");
+        let other = dir.path().join("bigmoe");
+        let mut s = state(dir.path(), dir.path()).unwrap();
+        for (engine, path) in [("native", &native), ("bigmoe", &other)] {
+            fs::write(path, engine).unwrap();
+            s["settings"]["engine"] = json!(engine);
+            s["settings"]["mode"] = json!("cpu");
+            s["server"] = json!(path);
+            s["sha256"] = json!(digest(path).unwrap());
+            s["probe"] = json!({"cpu":true});
+            remember_server(&mut s);
+        }
+        s["complete"] = true.into();
+        write(dir.path(), &s).unwrap();
+        assert_eq!(
+            server(dir.path(), "native", "cpu").unwrap(),
+            Some(native.clone())
+        );
+        assert_eq!(server(dir.path(), "bigmoe", "cpu").unwrap(), Some(other));
+        fs::write(native, "changed").unwrap();
+        assert_eq!(
+            server(dir.path(), "native", "cpu").unwrap_err(),
+            "runtime_changed"
+        );
+    }
+
     #[test]
     fn changed_executable_is_rejected_before_another_launch() {
         let dir = tempfile::tempdir().unwrap();

@@ -8,8 +8,29 @@ use std::collections::HashSet;
 
 const LIMIT: usize = 32 * 1024 * 1024;
 
+// Dense arrays of tiny JSON values can allocate hundreds of MiB despite the
+// input byte limit. Count structure only, ignoring quoted message contents.
+pub(super) fn within_structure_limit(source: &str) -> bool {
+    let (mut quoted, mut escape, mut parts) = (false, false, 0usize);
+    for b in source.bytes() {
+        if escape {
+            escape = false;
+        } else if b == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            escape = b == b'\\';
+        } else if matches!(b, b'[' | b'{' | b',') {
+            parts += 1;
+            if parts > 524288 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn parse(source: &str) -> Api<Value> {
-    if source.len() > LIMIT {
+    if source.len() > LIMIT || !within_structure_limit(source) {
         return Err("history_too_large".into());
     }
     serde_json::from_str(source.trim_start_matches('\u{feff}')).map_err(|_| "invalid_json".into())
@@ -61,7 +82,7 @@ fn usage(value: &Value) -> Value {
     data
 }
 
-fn snapshot(tx: &Transaction, id: &str) -> Result<Value> {
+fn snapshot(tx: &Transaction, id: &str, include_content: bool) -> Result<Value> {
     let (title, updated): (String, i64) = tx.query_row(
         "SELECT title,updated_at FROM chats WHERE id=?1",
         [id],
@@ -69,11 +90,11 @@ fn snapshot(tx: &Transaction, id: &str) -> Result<Value> {
     )?;
     // Check the aggregate size before materializing base64 blobs.
     let size: i64 = tx.query_row(
-        "SELECT COALESCE(SUM(length(CAST(m.body AS BLOB))+
-        (SELECT COALESCE(SUM(4*((length(a.content)+2)/3)),0) FROM message_attachments ma
-        JOIN attachments a ON ma.attachment_id=a.id WHERE ma.message_seq=m.seq)),0)
+        "SELECT COALESCE(SUM(length(CAST(json_remove(m.body,'$.tool_diagnostics','$.runner','$.code') AS BLOB))+
+        CASE WHEN ?2 THEN (SELECT COALESCE(SUM(4*((length(a.content)+2)/3)),0) FROM message_attachments ma
+        JOIN attachments a ON ma.attachment_id=a.id WHERE ma.message_seq=m.seq) ELSE 0 END),0)
         FROM messages m JOIN runs r ON r.id=m.run_id WHERE r.chat_id=?1",
-        [id],
+        params![id,include_content],
         |row| row.get(0),
     )?;
     if size > LIMIT as i64 {
@@ -87,7 +108,7 @@ fn snapshot(tx: &Transaction, id: &str) -> Result<Value> {
     let mut msgs =
         tx.prepare("SELECT seq,body,created_at FROM messages WHERE run_id=?1 ORDER BY seq")?;
     let mut blobs = tx.prepare(
-        "SELECT name,mime,sha256,content FROM message_attachments ma
+        "SELECT name,mime,sha256,CASE WHEN ?2 THEN content END,a.chat_id FROM message_attachments ma
         JOIN attachments a ON a.id=ma.attachment_id WHERE ma.message_seq=?1 ORDER BY ma.position",
     )?;
     while let Some(row) = rows.next()? {
@@ -99,7 +120,7 @@ fn snapshot(tx: &Transaction, id: &str) -> Result<Value> {
         let mut items = msgs.query([run])?;
         let mut messages = vec![];
         while let Some(item) = items.next()? {
-            let raw: Value = serde_json::from_str(&item.get::<_, String>(1)?)?;
+            let mut raw: Value = serde_json::from_str(item.get_ref(1)?.as_str()?)?;
             let mut msg = json!({"created_at":item.get::<_,i64>(2)?});
             for key in [
                 "role",
@@ -111,27 +132,41 @@ fn snapshot(tx: &Transaction, id: &str) -> Result<Value> {
                 "diff",
             ] {
                 if !raw[key].is_null() {
-                    msg[key] = raw[key].clone()
+                    msg[key] = raw[key].take()
                 }
             }
-            let mut files = blobs.query([item.get::<_, i64>(0)?])?;
+            let mut files = blobs.query(params![item.get::<_, i64>(0)?, include_content])?;
             let mut attachments = vec![];
             while let Some(file) = files.next()? {
-                let content: Vec<u8> = file.get(3)?;
-                attachments.push(
-                    json!({"name":file.get::<_,String>(0)?,"mime":file.get::<_,String>(1)?,
-                    "sha256":file.get::<_,String>(2)?,"base64":STANDARD.encode(content)}),
-                );
+                if file.get_ref(4)?.as_str()? != id {
+                    return Err("invalid_attachment".into());
+                }
+                let mut attachment =
+                    json!({"name":file.get_ref(0)?.as_str()?,"mime":file.get_ref(1)?.as_str()?});
+                if include_content {
+                    let content = file.get_ref(3)?.as_blob()?;
+                    let digest = file.get_ref(2)?.as_str()?;
+                    if hash(content) != digest {
+                        return Err("attachment_changed".into());
+                    }
+                    attachment["sha256"] = digest.into();
+                    attachment["base64"] = STANDARD.encode(content).into();
+                }
+                attachments.push(attachment);
             }
             if !attachments.is_empty() {
                 msg["attachments"] = Value::Array(attachments)
             }
             messages.push(msg);
         }
-        turns.push(json!({"status":status,"created_at":row.get::<_,i64>(2)?,"finished_at":row.get::<_,Option<i64>>(3)?,
-            "usage":usage(&serde_json::from_str(&row.get::<_,String>(4)?)?),"messages":messages}));
+        let mut item = json!({"status":status,"created_at":row.get::<_,i64>(2)?,"finished_at":row.get::<_,Option<i64>>(3)?,
+            "usage":usage(&serde_json::from_str(row.get_ref(4)?.as_str()?)?)});
+        item["messages"] = Value::Array(messages);
+        turns.push(item);
     }
-    Ok(json!({"id":id,"title":title,"updated_at":updated,"turns":turns}))
+    let mut chat = json!({"id":id,"title":title,"updated_at":updated});
+    chat["turns"] = Value::Array(turns);
+    Ok(chat)
 }
 
 // Indented Markdown code blocks keep raw HTML, external image links and
@@ -179,7 +214,11 @@ fn markdown(tx: &Transaction, chat: &Value) -> Result<String> {
                 for file in files {
                     block(
                         &mut out,
-                        &format!("Attachment: {} ({})", file["name"], file["mime"]),
+                        &format!(
+                            "Attachment: {} ({})",
+                            file["name"].as_str().ok_or("invalid_attachment")?,
+                            file["mime"].as_str().ok_or("invalid_attachment")?
+                        ),
                     );
                 }
             }
@@ -287,7 +326,12 @@ fn turn(meta: &Value) -> Result<Turn> {
             return Err("unexpected_tool_id".into());
         }
         if let Some(status) = msg["status"].as_str() {
-            if status.len() > 64 {
+            // Imported results are inert. In-progress states could leave
+            // an apparently live spinner or approval in historical messages.
+            if status.len() > 64
+                || status.chars().any(char::is_control)
+                || matches!(status, "pending" | "executing" | "active")
+            {
                 return Err("invalid_status".into());
             }
             body["status"] = json!(status);
@@ -308,6 +352,7 @@ fn turn(meta: &Value) -> Result<Turn> {
                 let args = text(&func["arguments"], LIMIT)?;
                 if call["type"] != "function"
                     || !seen.insert(id)
+                    || !within_structure_limit(args)
                     || !serde_json::from_str::<Value>(args).is_ok_and(|v| v.is_object())
                 {
                     return Err("invalid_tool_call".into());
@@ -424,26 +469,34 @@ fn original_matches(tx: &Transaction, raw: &Value) -> Result<bool> {
     if !exists(tx, id)? {
         return Ok(false);
     }
-    let current = snapshot(tx, id)?;
-    // Apply the same JSON number conversion as in an import of our export.
-    Ok(serde_json::from_str::<Value>(&current.to_string())? == *raw)
+    let mut current = snapshot(tx, id, true)?;
+    // Round-trip only the floating-point measurements. Re-encoding all
+    // message text and base64 blobs would double peak memory on reimport.
+    if current != *raw {
+        for t in current["turns"].as_array_mut().unwrap() {
+            t["usage"] = serde_json::from_str(&t["usage"].to_string())?;
+        }
+    }
+    Ok(current == *raw)
 }
 
 impl Store {
     pub fn export_chat(&self, chat_id: &str, format: &str) -> Api<String> {
         let output = self
             .tx(|tx| {
-                let chat = snapshot(tx, chat_id)?;
+                let chat = snapshot(tx, chat_id, format == "json")?;
                 match format {
-                    "json" => Ok(serde_json::to_string(
-                        &json!({"format":"vortaLLum","version":1,"chat":chat}),
-                    )?),
+                    "json" => {
+                        let mut doc = json!({"format":"vortaLLum","version":1});
+                        doc["chat"] = chat;
+                        Ok(serde_json::to_string(&doc)?)
+                    }
                     "markdown" => markdown(tx, &chat),
                     _ => Err("unsupported_format".into()),
                 }
             })
             .map_err(|e| e.to_string())?;
-        if output.len() > LIMIT {
+        if output.len() > LIMIT || (format == "json" && !within_structure_limit(&output)) {
             return Err("history_too_large".into());
         }
         Ok(output)

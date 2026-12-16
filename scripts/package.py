@@ -72,7 +72,7 @@ def put(root, rel, content, mode=0o644):
 
 def build(release):
     # Keep install/rollback independent of the source tree and toolchain.
-    import version
+    import version, notices
     value = version.synchronize(False)
     if release:
         version.check_release(value)
@@ -94,9 +94,10 @@ def build(release):
         put(usr, BIN, LAUNCHER, 0o755)
         put(usr, DESKTOP, desktop(Path("/usr")))
         put(usr, ICON, (ROOT / "src-tauri/icons/icon.png").read_bytes())
-        put(usr, DOC + "/copyright", (ROOT / "LICENSE").read_bytes())
+        put(usr, DOC + "/copyright", notices.notices())
         put(usr, DOC + "/changelog.gz", gzip.compress((ROOT / "CHANGELOG.md").read_bytes(), mtime=0))
         put(work, "debian/control", "Source: vortallum\n\nPackage: vortallum\nArchitecture: amd64\n")
+        (stage / "DEBIAN").mkdir()
         deps = command("dpkg-shlibdeps", "-O", binary.relative_to(work), cwd=work)
         if not deps.startswith("shlibs:Depends="):
             raise ValueError("No dynamic dependencies")
@@ -108,9 +109,9 @@ Section: utils
 Priority: optional
 Maintainer: RainManVays <RainManVays@users.noreply.github.com>
 Installed-Size: {(size + 1023) // 1024}
-Depends: {deps.split('=', 1)[1]}, coreutils
-Recommends: zenity
-Suggests: bubblewrap, curl, python3
+Depends: {deps.split('=', 1)[1]}, coreutils, zenity
+Recommends: bubblewrap
+Suggests: curl, python3
 Description: Desktop assistant for local GGUF models
  Local chat, tools and offline demo. Supply model servers and weights separately.
 """)

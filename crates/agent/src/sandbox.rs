@@ -2,11 +2,9 @@
 use crate::{check_cancel, Result};
 use serde_json::{json, Value};
 use std::fs::File;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -34,32 +32,37 @@ pub fn available(name: &str) -> bool {
     installed() && runner_installed(name)
 }
 
-// Drain the whole stream even after the output cap so neither pipe can stall the child.
-fn capture(mut stream: impl Read) -> std::io::Result<(String, u64)> {
-    const KEEP: usize = 4800;
-    let mut buffer = [0; 8192];
-    let mut head = Vec::new();
-    let mut tail = std::collections::VecDeque::<u8>::with_capacity(KEEP);
-    let mut count = 0u64;
-    loop {
-        let n = stream.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        count += n as u64;
-        let split = (KEEP / 2 - head.len()).min(n);
-        head.extend_from_slice(&buffer[..split]);
-        tail.extend(&buffer[split..n]);
-        if tail.len() > KEEP / 2 {
-            tail.drain(..tail.len() - KEEP / 2);
-        }
+// Keep the start and end of both streams, with constant memory even for
+// commands producing output faster than the user can read it.
+const KEEP: usize = 4800;
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    count: u64,
+}
+impl Capture {
+    fn add(&mut self, data: &[u8]) -> Result<()> {
+        self.count += data.len() as u64;
+        let split = (KEEP / 2 - self.head.len()).min(data.len());
+        self.head.extend_from_slice(&data[..split]);
+        let rest = &data[split..];
+        let keep = (KEEP / 2).saturating_sub(rest.len());
+        self.tail.drain(..self.tail.len().saturating_sub(keep));
+        self.tail
+            .extend(&rest[rest.len().saturating_sub(KEEP / 2)..]);
+        Ok(())
     }
-    let omitted = count.saturating_sub(KEEP as u64);
-    if omitted > 0 {
-        head.extend_from_slice(format!("\n[... {omitted} bytes omitted ...]\n").as_bytes());
+
+    fn finish(mut self) -> (String, u64) {
+        let omitted = self.count.saturating_sub(KEEP as u64);
+        if omitted > 0 {
+            self.head
+                .extend_from_slice(format!("\n[... {omitted} bytes omitted ...]\n").as_bytes());
+        }
+        self.head.extend(self.tail);
+        (String::from_utf8_lossy(&self.head).into_owned(), omitted)
     }
-    head.extend(tail);
-    Ok((String::from_utf8_lossy(&head).into_owned(), omitted))
 }
 
 pub fn run(root: &File, name: &str, args: &Value, cancel: &AtomicBool) -> Result<String> {
@@ -154,29 +157,21 @@ fn execute(
         _ => return Err("unsupported_tool".into()),
     };
     let start = Instant::now();
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|e| format!("sandbox_unavailable: {e}"))?;
-    let out = child.stdout.take().unwrap();
-    let err = child.stderr.take().unwrap();
-    let stdout = thread::spawn(move || capture(out));
-    let stderr = thread::spawn(move || capture(err));
-    let stopped = loop {
-        if let Some(exit) = child.try_wait()? {
-            break Ok(exit);
-        }
-        let cancelled = cancel.load(Ordering::Acquire);
-        if cancelled || start.elapsed() >= timeout {
-            // --die-with-parent tears down PID 1 and all nested descendants.
-            let _ = child.kill();
-            let _ = child.wait();
-            break Err(if cancelled { "cancelled" } else { "timeout" });
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    let (stdout, out_skipped) = stdout.join().map_err(|_| "stdout_failed")??;
-    let (stderr, err_skipped) = stderr.join().map_err(|_| "stderr_failed")??;
-    let exit = stopped?;
+    let mut stdout = Capture::default();
+    let mut stderr = Capture::default();
+    let exit = crate::child_io::collect(
+        child,
+        &[],
+        cancel,
+        start + timeout,
+        |part| stdout.add(part),
+        |part| stderr.add(part),
+    )?;
+    let (stdout, out_skipped) = stdout.finish();
+    let (stderr, err_skipped) = stderr.finish();
     if !exit.success() && (stderr.starts_with("bwrap:") || stderr.starts_with("prlimit:")) {
         return Err(format!("sandbox_unavailable: {}", stderr.trim()).into());
     }
@@ -191,10 +186,15 @@ fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::atomic::Ordering, thread};
     #[test]
     fn bounded_stream_keeps_both_ends() {
         let text = format!("start{}end", "x".repeat(18000));
-        let (actual, n) = capture(text.as_bytes()).unwrap();
+        let mut capture = Capture::default();
+        for part in text.as_bytes().chunks(777) {
+            capture.add(part).unwrap();
+        }
+        let (actual, n) = capture.finish();
         assert!(actual.starts_with("start") && actual.ends_with("end"));
         assert_eq!(n, text.len() as u64 - 4800);
     }

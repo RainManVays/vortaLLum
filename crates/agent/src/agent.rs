@@ -35,11 +35,13 @@ impl Call {
         let name = value["function"]["name"]
             .as_str()
             .ok_or("missing_tool_name")?;
-        let mut args: Value = serde_json::from_str(
-            value["function"]["arguments"]
-                .as_str()
-                .ok_or("invalid_arguments")?,
-        )?;
+        let source = value["function"]["arguments"]
+            .as_str()
+            .ok_or("invalid_arguments")?;
+        if !crate::history::within_structure_limit(source) {
+            return Err("invalid_arguments".into());
+        }
+        let mut args: Value = serde_json::from_str(source)?;
         registry::validate(name, &mut args, enabled)?;
         Ok(Self {
             id: id.to_owned(),
@@ -60,6 +62,66 @@ fn context_message(mut msg: Value) -> Value {
         });
     }
     msg
+}
+
+// Bound the candidates passed to the engine before template expansion and
+// tokenization. This applies only to earlier, completed turns. The engine
+// still measures the exact token budget and can omit more complete turns.
+const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+
+struct History {
+    messages: Vec<Value>,
+    omitted: u64,
+}
+
+fn earlier_turns(
+    tx: &rusqlite::Transaction,
+    chat: &str,
+    cancel: &AtomicBool,
+    messages: &mut Vec<Value>,
+) -> Result<u64> {
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM runs WHERE chat_id=?1 AND status='completed'",
+        [chat],
+        |row| row.get(0),
+    )?;
+    let mut runs = tx.prepare(
+        "SELECT id FROM runs WHERE chat_id=?1 AND status='completed' ORDER BY rowid DESC",
+    )?;
+    let mut list = runs.query([chat])?;
+    let mut query =
+        tx.prepare("SELECT seq,body FROM messages WHERE run_id=?1 ORDER BY seq DESC")?;
+    let start = messages.len();
+    let mut remaining = HISTORY_BYTES;
+    let mut loaded = 0;
+    'runs: while let Some(row) = list.next()? {
+        check_cancel(cancel)?;
+        let mut rows = query.query([row.get_ref(0)?.as_str()?])?;
+        let boundary = messages.len();
+        while let Some(item) = rows.next()? {
+            check_cancel(cancel)?;
+            let raw = item.get_ref(1)?.as_str()?;
+            let mut msg = context_message(serde_json::from_str(raw)?);
+            attachments::expand(tx, chat, item.get(0)?, &mut msg, false)?;
+            // Account for even empty messages and include the function calls
+            // in the estimate. Ignore local diagnostics and private tool code.
+            let cost = if msg.get("tool_calls").is_some() {
+                raw.len()
+            } else {
+                msg["content"].as_str().map_or(0, str::len)
+            }
+            .saturating_add(256);
+            let Some(left) = remaining.checked_sub(cost) else {
+                messages.truncate(boundary);
+                break 'runs;
+            };
+            remaining = left;
+            messages.push(msg);
+        }
+        loaded += 1;
+    }
+    messages[start..].reverse();
+    Ok(u64::try_from(count)?.saturating_sub(loaded))
 }
 
 // Use the schemas actually sent for this turn. A checked tool can still be
@@ -126,11 +188,18 @@ impl Store {
         request: &Value,
         enabled: &[Value],
         diagnostics: &Value,
-    ) -> Result<Option<Vec<Value>>> {
+        cancel: &AtomicBool,
+    ) -> Result<Option<History>> {
         let chat = request["session_id"].as_str().ok_or("missing_chat")?;
         let run = request["run_id"].as_str().ok_or("missing_run")?;
         let text = request["text"].as_str().ok_or("empty_message")?;
-        if run.is_empty() || run.len() > 128 || text.trim().is_empty() || text.len() > 1048576 {
+        if run.is_empty()
+            || run.len() > 128
+            || run.chars().any(char::is_control)
+            || text.trim().is_empty()
+            || text.len() > 1048576
+            || text.contains('\0')
+        {
             return Err("invalid_message".into());
         }
         let settings = &request["settings"];
@@ -190,18 +259,13 @@ impl Store {
             if !system.trim().is_empty() {
                 messages.push(json!({"role":"system","content":system.trim()}));
             }
-            let mut q = tx.prepare(
-                "SELECT body,seq FROM messages JOIN runs ON runs.id=messages.run_id
-                 WHERE chat_id=?1 AND status='completed' ORDER BY seq",
-            )?;
-            for row in q.query_map([chat], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })? {
-                let (body, seq) = row?;
-                let mut msg = context_message(serde_json::from_str(&body)?);
-                attachments::expand(tx, chat, seq, &mut msg, false)?;
-                messages.push(msg);
-            }
+            // The scripted demo only consumes the current prompt.
+            let omitted = if diagnostics["demo"] == true {
+                0
+            } else {
+                earlier_turns(tx, chat, cancel, &mut messages)?
+            };
+            check_cancel(cancel)?;
             tx.execute(
                 "INSERT INTO runs(id,chat_id,request_hash,settings,workspace)
                  VALUES(?1,?2,?3,?4,?5)",
@@ -227,7 +291,7 @@ impl Store {
             attachments::attach(tx, chat, seq, request)?;
             attachments::expand(tx, chat, seq, &mut user, true)?;
             messages.push(user);
-            Ok(Some(messages))
+            Ok(Some(History { messages, omitted }))
         })
     }
 
@@ -259,7 +323,7 @@ impl Store {
             .iter()
             .any(|t| registry::requires_workspace(t["function"]["name"].as_str().unwrap()));
         let Some(history) = self
-            .begin(&request, &enabled, &diagnostics)
+            .begin(&request, &enabled, &diagnostics, cancel)
             .map_err(|e| e.to_string())?
         else {
             return Ok(());
@@ -273,7 +337,8 @@ impl Store {
             emit,
             decide,
             answer,
-            history,
+            history: history.messages,
+            omitted: history.omitted,
             diagnostics,
             denied: HashSet::new(),
             repeats: HashMap::new(),
@@ -356,6 +421,7 @@ struct Turn<'a> {
     decide: &'a mut dyn FnMut(&str) -> bool,
     answer: &'a mut dyn FnMut(&str) -> Option<String>,
     history: Vec<Value>,
+    omitted: u64,
     diagnostics: Value,
     denied: HashSet<String>,
     repeats: HashMap<String, u8>,
@@ -382,7 +448,8 @@ impl Turn<'_> {
         for round in 0..24 {
             check_cancel(self.cancel)?;
             let response = if let Some(infer) = generate.as_deref_mut() {
-                let mut body = json!({"messages":self.history});
+                let mut body = json!({});
+                body["messages"] = Value::Array(self.history.clone());
                 if !enabled.is_empty() {
                     body["tools"] = json!(enabled);
                     body["tool_choice"] = "auto".into();
@@ -390,7 +457,7 @@ impl Turn<'_> {
                 }
                 let mut last_save = Instant::now();
                 let mut failure = None;
-                let output = infer(body, &mut |event, data| {
+                let output = infer(body, &mut |event, mut data| {
                     if event == "request.sent" {
                         if self.diagnostics["sent"] != true {
                             self.diagnostics["sent"] = true.into();
@@ -430,6 +497,11 @@ impl Turn<'_> {
                         }
                     }
                     if event == "usage.updated" {
+                        // Each streaming sample contains the engine's own
+                        // count. Add the SQLite cutoff once per snapshot.
+                        if let Some(n) = data["budget"]["omitted"].as_u64() {
+                            data["budget"]["omitted"] = n.saturating_add(self.omitted).into();
+                        }
                         update_usage(&mut self.usage, round, data);
                         (self.emit)(event, self.usage.clone());
                     } else {
@@ -451,7 +523,14 @@ impl Turn<'_> {
                 _ => return Err("invalid_tool_calls".into()),
             };
             if calls.is_empty() {
-                if msg["content"] == "" {
+                if msg["content"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                    if response["finish_reason"] == "length"
+                        && response["reasoning_content"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        return Err("reasoning_limit".into());
+                    }
                     return Err("empty_reply".into());
                 }
                 return Ok(msg);
@@ -471,7 +550,19 @@ impl Turn<'_> {
                     return Err("duplicate_call_id".into());
                 }
             }
-            msg["tool_calls"] = response["tool_calls"].clone();
+            // Only replay and export the protocol fields. Provider metadata
+            // and arbitrary nested keys are not part of a function call.
+            msg["tool_calls"] = Value::Array(
+                parsed
+                    .iter()
+                    .zip(calls)
+                    .map(|(call, raw)| {
+                        json!({"id":call.id,"type":"function","function":{
+                            "name":call.name,"arguments":raw["function"]["arguments"]
+                        }})
+                    })
+                    .collect(),
+            );
             self.store.tx(|tx| {
                 tx.execute(
                     "UPDATE runs SET partial='',usage=?2 WHERE id=?1",
@@ -629,8 +720,9 @@ impl Turn<'_> {
                     Ok(())
                 })?;
                 (self.emit)("tool.decided", json!({"call_id":id,"decision":decision}));
-                if allow {
-                    check_cancel(self.cancel)?;
+                if allow && self.cancel.load(Ordering::Acquire) {
+                    ("cancelled", "Cancelled before execution.".to_string())
+                } else if allow {
                     let outcome = match runner {
                         "fetch_url" | "web_search" => {
                             crate::web::fetch(&call.name, &call.args, self.cancel)
@@ -657,6 +749,12 @@ impl Turn<'_> {
                             )
                         }
                         Ok(text) => ("ok", text),
+                        Err(e)
+                            if self.cancel.load(Ordering::Acquire)
+                                && e.to_string() == "cancelled" =>
+                        {
+                            ("cancelled", "Cancelled during execution.".to_owned())
+                        }
                         Err(e) => ("error", format!("Error: {e}")),
                     }
                 } else {
@@ -668,7 +766,7 @@ impl Turn<'_> {
         self.store
             .tx(|tx| crate::record_tool_result(tx, self.run, id, status, &text, custom))?;
         self.send_result(&call, status, &text, outcome_decision);
-        Ok(())
+        check_cancel(self.cancel)
     }
 
     fn send_result(&mut self, call: &Call, status: &str, text: &str, decision: Option<&str>) {

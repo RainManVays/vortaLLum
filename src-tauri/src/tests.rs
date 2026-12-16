@@ -151,6 +151,16 @@ fn split_and_deferred() {
 #[test]
 #[ignore = "Live isolated 1.5B Q8 on both servers, GPU required"]
 fn live_agent() {
+    check_agent("hybrid");
+}
+
+#[test]
+#[ignore = "CPU only, isolated Qwen2.5 1.5B Q8 on both servers"]
+fn live_agent_both_cpu() {
+    check_agent("cpu");
+}
+
+fn check_agent(mode: &str) {
     let dir = tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -166,10 +176,16 @@ fn live_agent() {
     cfg["temperature"] = json!(0.0);
     cfg["max_tokens"] = json!(256);
     cfg["context"] = json!(4096);
-    cfg["gpu_layers"] = json!(12);
+    if mode == "hybrid" {
+        cfg["gpu_layers"] = json!(12);
+    } else {
+        cfg["threads"] = json!(crate::hardware::logical_cpus().min(6));
+        cfg["threads_auto"] = json!(false);
+        cfg["tools"] = json!(["read_file", "replace_in_file"]);
+    }
     cfg["preset"] = json!("qwen2.5-1.5b-instruct-q8");
     let file = dir.path().join("пример.txt");
-    for (name, mode) in [("native", "hybrid"), ("bigmoe", "hybrid")] {
+    for name in ["native", "bigmoe"] {
         cfg["mode"] = json!(mode);
         cfg["engine"] = json!(name);
         let chat = call(&s, "create_chat", json!({"settings":cfg}));
@@ -186,8 +202,11 @@ fn live_agent() {
                 >= 2
         );
         assert_eq!(fs::read_to_string(&file).unwrap().trim(), "43");
-        let peak = status["peak_vram_mib"].as_u64().unwrap();
-        assert!((1..=10240).contains(&peak));
+        assert_eq!(status["mode"], mode);
+        if mode == "hybrid" {
+            let peak = status["peak_vram_mib"].as_u64().unwrap();
+            assert!((1..=10240).contains(&peak));
+        }
     }
     s.reset(true);
 }
@@ -549,4 +568,101 @@ fn live_attachment_roundtrip() {
         );
     }
     s.reset(true);
+}
+
+#[test]
+#[ignore = "CPU only, BigMoeOnEdge Qwen3.5 REAP 14B Q4, dense 1.5B Q8 and native idle resume"]
+fn live_expert_and_idle_cpu() {
+    let dir = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let app = Service::open(root.into(), dir.path().into()).unwrap();
+    let init = call(&app, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["threads"] = json!(crate::hardware::logical_cpus().min(4));
+    cfg["threads_auto"] = false.into();
+    cfg["context"] = 4096.into();
+    cfg["temperature"] = json!(0.0);
+    cfg["mode"] = "cpu".into();
+    cfg["max_tokens"] = 256.into();
+    let mut pid = None;
+    for (engine, stream, question, expected) in [
+        ("bigmoe", true, "2+2", "4"),
+        ("bigmoe", false, "3+3", "6"),
+        ("native", false, "4+4", "8"),
+        ("native", false, "5+5", "10"),
+    ] {
+        cfg["engine"] = engine.into();
+        cfg["preset"] = if stream {
+            "qwen3.5-14b-a3b-reap-q4"
+        } else {
+            "qwen2.5-1.5b-instruct-q8"
+        }
+        .into();
+        cfg["moe_stream"] = stream.into();
+        cfg["ram_expert_mib"] = if stream { json!(6144) } else { Value::Null };
+        cfg["idle_seconds"] = 1.into();
+        let trace = turn(
+            &app,
+            &init["chat"],
+            cfg.clone(),
+            &format!("Answer only with the number. {question} = ?"),
+            "deny",
+        );
+        let text = trace
+            .iter()
+            .filter(|e| e["kind"] == "message.delta")
+            .filter_map(|e| e["payload"]["text"].as_str())
+            .collect::<String>();
+        let status = call(&app, "status", json!({}));
+        eprintln!("{engine} {status} {text}");
+        for event in trace.iter().filter(|e| e["kind"] == "usage.updated") {
+            eprintln!("{}", event["payload"]);
+        }
+        assert_eq!(text.trim(), expected);
+        if let Some(old) = pid {
+            assert!(!Path::new(&format!("/proc/{old}")).exists());
+        }
+        pid = status["pid"].as_u64();
+        assert!(pid.is_some());
+        assert_eq!(status["mode"], "cpu");
+        if engine == "bigmoe" {
+            assert_eq!(status["streaming"], stream);
+        } else {
+            std::thread::sleep(Duration::from_millis(1100));
+            app.idle();
+            assert_eq!(call(&app, "status", json!({}))["state"], "empty");
+            assert!(!Path::new(&format!("/proc/{}", pid.unwrap())).exists());
+        }
+    }
+    app.reset(true);
+}
+
+#[test]
+#[ignore = "Local catalog fixture only. Inspect file headers without loading any model."]
+fn installed_catalog_is_repeatable() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let data: Value =
+        serde_json::from_slice(&fs::read(root.join("seed/catalog.json")).unwrap()).unwrap();
+    let dir = data["root"].as_str().unwrap();
+    let first = catalog::scan(root, dir).unwrap();
+    assert_eq!(first, catalog::scan(root, dir).unwrap());
+    assert_eq!(data["models"].as_array().unwrap().len(), 15);
+    let known = catalog::presets(root);
+    let expected = known.as_object().unwrap();
+    assert_eq!(expected.len(), 16);
+    for id in expected.keys() {
+        let model = first.iter().find(|r| r["id"] == id.as_str()).unwrap();
+        assert_eq!(model["available"], true, "{id}: {}", model["problem"]);
+    }
+    let projectors = data["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["projector"]["path"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(projectors.len(), 4);
+    for path in projectors {
+        assert!(Path::new(dir).join(path).is_file());
+    }
+    assert!(root.join("seed/templates/Qwen3.5-4B.jinja").is_file());
 }

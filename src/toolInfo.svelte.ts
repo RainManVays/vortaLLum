@@ -11,7 +11,9 @@ export function monitorTools(inputs: () => { settings: Settings; tools_catalog: 
   let refresh = $state(0)
   $effect(() => {
     void refresh
-    const args = inputs()
+    // Track nested edits such as policy, agent and workspace. Capture the exact
+    // values that initiated this probe even if the form changes while it runs.
+    const args = $state.snapshot(inputs())
     report = undefined
     error = ''
     pending = !!args

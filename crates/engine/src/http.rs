@@ -3,6 +3,7 @@
 use super::Result;
 use serde_json::Value;
 use std::{
+    borrow::Borrow,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpStream},
@@ -14,19 +15,28 @@ use std::{
 fn owns_connection(pid: u32, port: u16, client: u16) -> bool {
     let local = format!("0100007F:{port:04X}");
     let peer = format!("0100007F:{client:04X}");
-    let Ok(table) = fs::read_to_string("/proc/net/tcp") else {
+    // A long session can leave thousands of TIME_WAIT entries. Scan rows
+    // incrementally and stop at our live socket; never copy the whole table.
+    let Ok(table) = fs::File::open("/proc/net/tcp") else {
         return false;
     };
-    let Some(inode) = table.lines().find_map(|line| {
-        let mut cols = line.split_ascii_whitespace();
-        if cols.nth(1)? == local && cols.next()? == peer && cols.next()? == "01" {
-            return cols.nth(5).filter(|v| *v != "0");
+    let mut table = BufReader::new(table);
+    let mut row = String::new();
+    let socket = loop {
+        row.clear();
+        if !matches!(table.read_line(&mut row),Ok(n) if n>0) {
+            return false;
         }
-        None
-    }) else {
-        return false;
+        let mut cols = row.split_ascii_whitespace();
+        if cols.nth(1) == Some(local.as_str())
+            && cols.next() == Some(peer.as_str())
+            && cols.next() == Some("01")
+        {
+            if let Some(inode) = cols.nth(5).filter(|v| *v != "0") {
+                break format!("socket:[{inode}]");
+            }
+        }
     };
-    let socket = format!("socket:[{inode}]");
     let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
         return false;
     };
@@ -40,27 +50,76 @@ struct Connection<'a> {
     deadline: Instant,
 }
 
+impl Connection<'_> {
+    fn check(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(io::Error::other("cancelled"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::other("timeout"));
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            self.check()?;
+            match self.stream.write(&bytes[..bytes.len().min(65536)]) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if retry(&e) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn retry(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
 impl Read for Connection<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            if self.cancel.load(Ordering::Acquire) {
-                return Err(io::Error::other("cancelled"));
-            }
-            if Instant::now() >= self.deadline {
-                return Err(io::Error::other("timeout"));
-            }
+            self.check()?;
             match self.stream.read(buf) {
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue
-                }
+                Err(e) if retry(&e) => continue,
                 other => return other,
             }
         }
+    }
+}
+
+const MAX_BODY: u64 = 32 * 1024 * 1024;
+
+// Read::take treats an early EOF as success. A short HTTP body, including a
+// syntactically complete JSON prefix, must never authorize a tool call.
+struct Body<R> {
+    inner: R,
+    remaining: u64,
+    exact: bool,
+}
+impl<R: Read> Read for Body<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if !self.exact && self.inner.read(&mut [0])? > 0 {
+                return Err(io::Error::other("response_too_large"));
+            }
+            return Ok(0);
+        }
+        let n = self.inner.by_ref().take(self.remaining).read(buf)?;
+        if n == 0 && self.exact {
+            return Err(io::Error::other("short_response"));
+        }
+        self.remaining -= n as u64;
+        Ok(n)
     }
 }
 
@@ -88,8 +147,13 @@ impl<R: BufRead> Read for Chunked<R> {
             self.pending = u64::from_str_radix(size.split(';').next().unwrap_or_default(), 16)
                 .map_err(|_| io::Error::other("malformed_chunk"))?;
             if self.pending == 0 {
-                self.done = true;
-                return Ok(0);
+                for _ in 0..128 {
+                    if line(&mut self.inner)?.is_empty() {
+                        self.done = true;
+                        return Ok(0);
+                    }
+                }
+                return Err(io::Error::other("malformed_trailer"));
             }
         }
         let n = self.inner.by_ref().take(self.pending).read(buf)?;
@@ -130,7 +194,7 @@ impl Api {
     pub fn request<'a>(
         &self,
         route: &str,
-        body: Value,
+        body: impl Borrow<Value>,
         cancel: &'a AtomicBool,
         timeout: u64,
         auth: bool,
@@ -141,21 +205,23 @@ impl Api {
     pub fn request_sent<'a>(
         &self,
         route: &str,
-        body: Value,
+        body: impl Borrow<Value>,
         cancel: &'a AtomicBool,
         timeout: u64,
         auth: bool,
         sent: impl FnOnce(),
     ) -> Result<Response<'a>> {
+        super::check(cancel)?;
         let (method, path) = route.split_once(' ').ok_or("invalid_route")?;
-        let mut stream = TcpStream::connect_timeout(
+        let stream = TcpStream::connect_timeout(
             &(Ipv4Addr::LOCALHOST, self.port).into(),
-            Duration::from_secs(1),
+            Duration::from_millis(250),
         )
         .map_err(|_| "not_listening")?;
         let client = stream.local_addr().map_err(|e| e.to_string())?.port();
         let until = Instant::now() + Duration::from_secs(1);
         while !owns_connection(self.pid, self.port, client) {
+            super::check(cancel)?;
             if Instant::now() >= until {
                 return Err("ownership_mismatch".into());
             }
@@ -164,77 +230,102 @@ impl Api {
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(Duration::from_millis(100)))
             .map_err(|e| e.to_string())?;
         stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
+            .set_write_timeout(Some(Duration::from_millis(100)))
             .map_err(|e| e.to_string())?;
         let token = if auth {
             format!("Authorization: Bearer {}\r\n", self.key)
         } else {
             String::new()
         };
-        let content = if body.is_null() {
+        let content = if body.borrow().is_null() {
             String::new()
         } else {
-            body.to_string()
+            body.borrow().to_string()
         };
-        let req=format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{token}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",self.port,content.len());
-        stream
-            .write_all(req.as_bytes())
-            .map_err(|e| e.to_string())?;
-        sent();
-        let mut reader = BufReader::new(Connection {
+        let header=format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{token}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",self.port,content.len());
+        let mut connection = Connection {
             stream,
             cancel,
-            deadline: Instant::now() + Duration::from_secs(timeout),
-        });
+            deadline: Instant::now() + Duration::from_secs(timeout.min(10)),
+        };
+        connection
+            .send(header.as_bytes())
+            .and_then(|_| connection.send(content.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        drop(content);
+        sent();
+        connection.deadline = Instant::now() + Duration::from_secs(timeout);
+        let mut reader = BufReader::new(connection);
         let status = line(&mut reader).map_err(|e| e.to_string())?;
-        let code = status
-            .split_whitespace()
-            .nth(1)
-            .and_then(|v| v.parse().ok())
+        let mut parts = status.split_ascii_whitespace();
+        if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err("malformed_status".into());
+        }
+        let code = parts
+            .next()
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|v| (100..=599).contains(v))
             .ok_or("malformed_status")?;
-        let (mut chunked, mut event_stream, mut len) = (false, false, 32 * 1024 * 1024);
+        let (mut chunked, mut event_stream, mut len) = (false, false, None);
         for _ in 0..128 {
             let header = line(&mut reader)
                 .map_err(|e| e.to_string())?
                 .to_ascii_lowercase();
             if header.is_empty() {
-                let body: Box<dyn Read + 'a> = if chunked {
-                    Box::new(
-                        Chunked {
-                            inner: reader,
-                            pending: 0,
-                            done: false,
-                        }
-                        .take(len),
-                    )
+                if chunked && len.is_some() {
+                    return Err("ambiguous_length".into());
+                }
+                let inner: Box<dyn Read + 'a> = if chunked {
+                    Box::new(Chunked {
+                        inner: reader,
+                        pending: 0,
+                        done: false,
+                    })
                 } else {
-                    Box::new(reader.take(len))
+                    Box::new(reader)
+                };
+                let body = Body {
+                    inner,
+                    remaining: len.unwrap_or(MAX_BODY),
+                    exact: len.is_some(),
                 };
                 return Ok(Response {
                     code,
                     stream: event_stream,
-                    body: BufReader::new(body),
+                    body: BufReader::new(Box::new(body)),
                 });
             }
-            if let Some((name, data)) = header.split_once(':') {
-                match name {
-                    "transfer-encoding" => chunked = data.trim() == "chunked",
-                    "content-type" => event_stream = data.trim().starts_with("text/event-stream"),
-                    "content-length" => {
-                        len = len.min(data.trim().parse().map_err(|_| "malformed_length")?)
+            let (name, data) = header.split_once(':').ok_or("malformed_header")?;
+            match name {
+                "transfer-encoding" if data.trim() == "chunked" && !chunked => chunked = true,
+                "transfer-encoding" => return Err("unsupported_encoding".into()),
+                "content-type" => event_stream = data.trim().starts_with("text/event-stream"),
+                "content-length" => {
+                    let n = data.trim().parse::<u64>().map_err(|_| "malformed_length")?;
+                    if n > MAX_BODY {
+                        return Err("response_too_large".into());
                     }
-                    _ => {}
+                    if len.replace(n).is_some_and(|old| old != n) {
+                        return Err("ambiguous_length".into());
+                    }
                 }
+                _ => (),
             }
         }
         Err("malformed_header".into())
     }
 
-    pub fn json(&self, route: &str, data: Value, cancel: &AtomicBool) -> Result<Value> {
+    pub fn json(
+        &self,
+        route: &str,
+        data: impl Borrow<Value>,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
         self.request(route, data, cancel, 10, true)?.json()
     }
 }
@@ -242,6 +333,27 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_short_or_over_limit_responses_even_if_prefix_is_valid_json() {
+        for (exact, remaining) in [(true, 4), (false, 1)] {
+            let body = Body {
+                inner: &b"{}"[..],
+                remaining,
+                exact,
+            };
+            assert!(serde_json::from_reader::<_, Value>(body).is_err());
+        }
+        let body = Body {
+            inner: &b"{}"[..],
+            remaining: 2,
+            exact: true,
+        };
+        assert_eq!(
+            serde_json::from_reader::<_, Value>(body).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
     #[test]
     fn rejects_incomplete_chunk() {
         let mut input = Chunked {

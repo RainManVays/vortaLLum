@@ -92,14 +92,19 @@ impl Chat {
                     .as_u64()
                     .is_some_and(|n| n > 0));
         self.started |= first;
+        let summary = &value["bmoe"]["summary"];
+        if summary["cancelled"] == true {
+            return Err("cancelled".into());
+        }
         if first
+            || summary.is_object()
             || value["timings"].is_object()
             || value["usage"].is_object()
             || value["prompt_progress"].is_object()
         {
             emit(
                 "inference.stats",
-                json!({"first":first,"usage":value["usage"],"timings":value["timings"],"progress":value["prompt_progress"]}),
+                json!({"first":first,"usage":value["usage"],"timings":value["timings"],"progress":value["prompt_progress"],"summary":summary}),
             );
         }
         let Some(choices) = value["choices"].as_array() else {
@@ -143,14 +148,18 @@ impl Chat {
             }
         }
         if reset {
+            // BigMoe's reset replaces visible/reasoning text. The tool-call
+            // protocol stays incremental by index even during a reset.
             self.inline = Inline::Start;
         }
         let (mut text, mut reasoning) = self
             .inline
             .split(delta["content"].as_str().unwrap_or_default());
         if !choice["finish_reason"].is_null() {
-            if let Inline::Prefix(prefix) = &mut self.inline {
-                text.push_str(prefix);
+            match &self.inline {
+                Inline::Prefix(prefix) => text.push_str(prefix),
+                Inline::Thinking(suffix) => reasoning.push_str(suffix),
+                _ => (),
             }
         }
         reasoning.push_str(delta["reasoning_content"].as_str().unwrap_or_default());
@@ -213,7 +222,10 @@ impl Chat {
             msg["reasoning_content"] = json!(self.reasoning)
         }
         match self.finish.as_deref() {
-            Some("stop" | "length") if self.calls.is_empty() => (),
+            Some("length") if self.calls.is_empty() => {
+                msg["finish_reason"] = json!("length");
+            }
+            Some("stop") if self.calls.is_empty() => (),
             Some("cancelled") => return Err("cancelled".into()),
             Some("tool_calls") if !self.calls.is_empty() => {
                 let mut calls = vec![];
@@ -256,13 +268,15 @@ pub(super) fn decode(
     loop {
         super::check(cancel)?;
         line.clear();
-        if input.read_line(&mut line).map_err(|e| match e.kind() {
+        let n = input.read_line(&mut line).map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidData => invalid(),
             _ => e.to_string(),
-        })? == 0
-        {
+        })?;
+        // Never execute a call from a truncated, unterminated SSE record.
+        if n == 0 || !line.ends_with('\n') {
             return Err(invalid());
         }
+        super::check(cancel)?;
         if line
             .strip_prefix("event:")
             .is_some_and(|s| s.trim() == "error")
@@ -288,6 +302,14 @@ mod tests {
     static RUNNING: AtomicBool = AtomicBool::new(false);
 
     #[test]
+    fn preserves_output_limit_for_reasoning_only_replies() {
+        let data = json!({"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"pending"},"finish_reason":"length"}]});
+        let msg = decode(data.to_string().as_bytes(), false, &RUNNING, &mut |_, _| {}).unwrap();
+        assert_eq!(msg["finish_reason"], "length");
+        assert_eq!(msg["reasoning_content"], "pending");
+    }
+
+    #[test]
     fn fragmented_tools() {
         for size in 1..=TOOLS.len() {
             let buf = BufReader::with_capacity(size, TOOLS.as_bytes());
@@ -303,6 +325,7 @@ mod tests {
     fn refuses_damaged_tools_and_errors() {
         for raw in [
             TOOLS.replace("[DONE]", ""),
+            TOOLS.trim_end().to_owned(),
             TOOLS.replace("txt\\\"}", "txt\\\""),
             TOOLS.replace("finish_reason\":\"tool_calls", "finish_reason\":\"stop"),
             TOOLS.replace("[DONE]", r#"{"error":{"message":"failed"}}"#),
@@ -316,6 +339,35 @@ mod tests {
         let s=": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\r\ndata: {\"bmoe\":{\"reset\":true},\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"content\":\"b\"}}]}\ndata: [DONE]\n";
         let msg = decode(s.as_bytes(), true, &RUNNING, &mut |_, _| {}).unwrap();
         assert_eq!(msg["content"], "b");
+    }
+
+    #[test]
+    fn reset_replaces_content_but_preserves_partial_tool_call() {
+        let chunks = TOOLS.replacen(
+            "\n\n",
+            r#"
+
+data: {"bmoe":{"reset":true},"choices":[{"delta":{"content":"new","reasoning_content":"reason"}}]}
+
+"#,
+            1,
+        );
+        let message = decode(chunks.as_bytes(), true, &RUNNING, &mut |_, _| {}).unwrap();
+        assert_eq!(message["content"], "new");
+        assert_eq!(message["reasoning_content"], "reason");
+        assert_eq!(message["tool_calls"][0]["function"]["name"], "read_file");
+    }
+
+    #[test]
+    fn stopped_and_context_full_errors_use_the_bigmoe_protocol_code() {
+        for (code, expected) in [("stopped", "cancelled"), ("context_full", "context_full")] {
+            let data = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"error":{"code":code,"message":"failure"}})
+            );
+            let err = decode(data.as_bytes(), true, &RUNNING, &mut |_, _| panic!()).unwrap_err();
+            assert!(err.starts_with(expected));
+        }
     }
 
     #[test]

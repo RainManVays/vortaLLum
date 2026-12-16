@@ -140,7 +140,7 @@ fn link(tx: &Transaction, chat: &str, seq: i64, id: &str, position: usize) -> Re
          SELECT m.seq,a.id,?4 FROM messages m JOIN runs r ON r.id=m.run_id
          JOIN attachments a ON a.chat_id=r.chat_id
          WHERE r.chat_id=?1 AND m.seq=?2 AND a.id=?3 AND json_extract(m.body,'$.role')='user'",
-        params![chat, seq, id, position],
+        params![chat, seq, id, i64::try_from(position)?],
     )?;
     if n != 1 {
         return Err("invalid_attachment".into());
@@ -163,7 +163,7 @@ pub(crate) fn import(tx: &Transaction, chat: &str, seq: i64, files: Vec<File>) -
 fn metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(
         json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,
-        "mime":row.get::<_,String>(2)?,"bytes":row.get::<_,usize>(3)?}),
+        "mime":row.get::<_,String>(2)?,"bytes":row.get::<_,u32>(3)?}),
     )
 }
 
@@ -186,14 +186,14 @@ pub(super) fn drafts(tx: &Transaction, chat: &str) -> Result<Value> {
     Ok(Value::Array(rows))
 }
 
-pub(super) fn message_files(tx: &Transaction, seq: i64) -> Result<Value> {
+pub(super) fn message_files(tx: &Transaction, chat: &str, seq: i64) -> Result<Value> {
     let mut query = tx.prepare_cached(
         "SELECT a.id,a.name,a.mime,length(a.content) FROM attachments a
          JOIN message_attachments ma ON ma.attachment_id=a.id
-         WHERE ma.message_seq=?1 ORDER BY ma.position",
+         WHERE ma.message_seq=?1 AND a.chat_id=?2 ORDER BY ma.position",
     )?;
     let rows = query
-        .query_map([seq], metadata)?
+        .query_map(params![seq, chat], metadata)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
 }
@@ -280,7 +280,9 @@ pub(super) fn expand(
          WHERE ma.message_seq=?1 AND a.chat_id=?2 ORDER BY ma.position",
     )?;
     let mut rows = query.query(params![seq, chat])?;
-    let mut text = String::new();
+    let Value::String(text) = &mut msg["content"] else {
+        return Err("invalid_message".into());
+    };
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
         let mime: String = row.get(1)?;
@@ -291,24 +293,15 @@ pub(super) fn expand(
             text.push_str("\n\n[Earlier image omitted]");
             continue;
         }
-        let bytes: Vec<u8> = row.get(2)?;
-        let hash: String = row.get(3)?;
-        if hash != format!("{:x}", Sha256::digest(&bytes)) {
+        let bytes = row.get_ref(2)?.as_blob()?;
+        let hash = row.get_ref(3)?.as_str()?;
+        if hash != format!("{:x}", Sha256::digest(bytes)) {
             return Err("attachment_changed".into());
         }
         let header = json!({"name":name,"mime":mime,"bytes":bytes.len()});
         text.push_str(&format!("\n\n[Attachment {header}]\n"));
-        text.push_str(std::str::from_utf8(&bytes)?);
+        text.push_str(std::str::from_utf8(bytes)?);
         text.push_str("\n[/Attachment]");
-    }
-    if !text.is_empty() {
-        let mut content = msg["content"]
-            .take()
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        content.push_str(&text);
-        msg["content"] = content.into();
     }
     Ok(())
 }
@@ -316,7 +309,8 @@ pub(super) fn expand(
 pub(super) fn finish(tx: &Transaction, run: &str, status: &str) -> Result<()> {
     if status == "completed" {
         tx.execute(
-            "DELETE FROM draft_attachments WHERE attachment_id IN (
+            "DELETE FROM draft_attachments WHERE chat_id=(SELECT chat_id FROM runs WHERE id=?1)
+             AND attachment_id IN (
                  SELECT attachment_id FROM message_attachments ma JOIN messages m
                  ON m.seq=ma.message_seq WHERE m.run_id=?1
              )",

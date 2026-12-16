@@ -1,7 +1,7 @@
 <script lang="ts">
   import { changePlan } from './changes'
-  import { onMount } from 'svelte'
-  import { listen } from '@tauri-apps/api/event'
+  import { onMount, tick } from 'svelte'
+  import { onDrag } from './drag'
   import {
     Cpu,
     MessageSquare,
@@ -42,6 +42,7 @@
 
   let {
     t,
+    visible,
     modelsPage,
     draft = $bindable(),
     saved,
@@ -49,7 +50,8 @@
     profiles = $bindable(),
     savedProfiles,
     toolNames,
-    catalog = $bindable(),
+    catalog,
+    onscan,
     status,
     busy,
     deferrable,
@@ -60,6 +62,7 @@
     initial,
   }: {
     t: T
+    visible: boolean
     modelsPage: boolean
     draft: Settings
     saved: Settings
@@ -68,6 +71,7 @@
     savedProfiles: Profiles
     toolNames: string[]
     catalog: Model[]
+    onscan: (root: string, models: Model[]) => void
     status: Status
     busy: boolean
     deferrable: boolean
@@ -77,41 +81,47 @@
     onerror: (msg: string) => void
     initial: string
   } = $props()
+  let closed = false
+  let visit = 0
+  let form: HTMLFormElement
   onMount(() => {
-    let closed = false
-    let unsub: (() => void) | undefined
-    listen<{ paths: string[] }>('tauri://drag-drop', ({ payload }) => {
+    const unsub = onDrag('drag-drop', (paths) => {
       if (
         closed ||
+        !visible ||
         modelsPage ||
         busy ||
         !['model', 'agent'].includes(section) ||
         document.querySelector('dialog[open]')
       )
         return
-      if (payload.paths.length !== 1) {
+      if (paths.length !== 1) {
         onerror(t('Перетащите одну папку', 'Drop a single folder'))
         return
       }
-      if (section === 'model') update('models_root', payload.paths[0], true)
+      if (section === 'model') update('models_root', paths[0], true)
       else {
-        draft.workspace = payload.paths[0]
+        draft.workspace = paths[0]
         draft.policy = 'ask_each'
       }
     })
-      .then((stop) => {
-        if (closed) stop()
-        else unsub = stop
-      })
-      .catch((e) => onerror(String(e)))
     return () => {
       closed = true
-      unsub?.()
+      unsub()
     }
   })
   let section = $state('chat')
   $effect(() => {
-    section = initial
+    section = visible ? initial : 'chat'
+    if (!visible) {
+      visit++
+      common = false
+      scanning = checking = false
+      hardware = undefined
+      for (const modal of form.querySelectorAll<HTMLDialogElement>('dialog[open]')) modal.close()
+    } else {
+      for (const panel of form.querySelectorAll('aside, .model-detail')) panel.scrollTo(0, 0)
+    }
   })
   let search = $state('')
   let selected = $derived(catalog.find((m) => m.id === draft.preset))
@@ -194,19 +204,28 @@
   let hardware = $state<Hardware>()
   let checking = $state(false)
   let estimate = $state<Estimate>()
+  const planStates = $derived({
+    cached: t('Сохранённый план', 'Cached plan'),
+    unavailable: t('Недоступен', 'Unavailable'),
+    none: t('Плана нет', 'No plan'),
+    unconfirmed: t('Модель не подтверждена', 'Model unconfirmed'),
+    busy: t('Сервер занят', 'Server busy'),
+  })
   async function inspect() {
-    if (checking) return
+    if (closed || !visible || checking) return
+    const here = visit
     checking = true
     try {
-      hardware = await api<Hardware>('hardware')
+      const result = await api<Hardware>('hardware')
+      if (!closed && here === visit) hardware = result
     } catch (e) {
-      onerror(String(e))
+      if (!closed && here === visit) onerror(String(e))
     } finally {
-      checking = false
+      if (here === visit) checking = false
     }
   }
   $effect(() => {
-    if (modelsPage || section === 'memory' || section === 'metrics') {
+    if (visible && (modelsPage || section === 'memory' || section === 'metrics')) {
       void Promise.resolve().then(inspect)
     }
   })
@@ -217,10 +236,11 @@
   )
   let vramMax = $derived(gpu?.total_mib ?? 1048576)
   $effect(() => {
+    estimate = undefined
+    if (!visible) return
     const bytes = selected?.bytes
     const config = $state.snapshot(edit)
     const hw = hardware
-    estimate = undefined
     if (!hw || !bytes || config.engine === 'demo' || (!modelsPage && section !== 'memory')) return
     let stale = false
     const timer = setTimeout(
@@ -317,9 +337,11 @@
         : t('Изменений нет', 'No changes'),
   )
   async function pick(key: 'workspace' | 'models_root') {
+    const here = visit
     try {
+      const before = draft[key]
       const path = await api<string | null>('pick_folder')
-      if (path) {
+      if (path && !closed && here === visit && draft[key] === before) {
         if (key === 'workspace') {
           draft.workspace = path
           draft.policy = 'ask_each'
@@ -327,24 +349,47 @@
         if (key === 'models_root') await scan()
       }
     } catch (e) {
-      onerror(String(e))
+      if (!closed && here === visit) onerror(String(e))
     }
   }
   async function scan() {
+    if (scanning || closed || !visible) return
+    const here = visit
+    const root = draft.models_root
     scanning = true
     try {
-      catalog = await api<Model[]>('scan_models', { root: draft.models_root })
+      const results = await api<Model[]>('scan_models', { root })
+      if (closed || here !== visit || root !== draft.models_root) return
+      onscan(root, results)
       draft = effective()
     } catch (e) {
-      onerror(String(e))
+      if (!closed && here === visit) onerror(String(e))
     } finally {
-      scanning = false
+      if (here === visit) scanning = false
     }
   }
   function select(model: Model) {
     draft = effective(model.id)
     common = false
     document.querySelector('.model-detail')?.scrollTo(0, 0)
+  }
+  async function configureBigMoe() {
+    update('engine', 'bigmoe')
+    await tick()
+    const field = document
+      .querySelector<HTMLElement>('.model-detail [data-field="engine"]')
+      ?.closest('.field')
+    field?.scrollIntoView({ block: 'center' })
+    field?.querySelector<HTMLButtonElement>('.segment [aria-pressed=true]')?.focus()
+  }
+  function focusContext() {
+    const input = document
+      .querySelector<HTMLInputElement>('.model-detail [data-field="context"]')
+      ?.closest('.field')
+      ?.querySelector('input')
+    input?.scrollIntoView({ block: 'center' })
+    input?.focus()
+    input?.select()
   }
   let localized = $derived(t('МиБ', 'MiB'))
   let filtered = $derived(
@@ -393,9 +438,47 @@
     ><RotateCw />{t('Обновить оборудование', 'Refresh hardware')}</button
   >
   <HardwareInfo {t} hw={hardware} />
-  {#each [[t('Состояние', 'State'), status.state], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM', memory(status.ram_mib, t)], ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)], [t('Поток экспертов', 'Expert streaming'), status.streaming == null ? '—' : status.streaming ? t('Да', 'Yes') : t('Нет', 'No')]] as pair}
+  {#each [[t('Состояние', 'State'), status.state], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM', memory(status.ram_mib, t)], ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)]] as pair}
     <div class="metric"><span class="sub">{pair[0]}</span><span class="mono">{pair[1] ?? '—'}</span></div>
   {/each}
+  {#if status.engine === 'bigmoe'}
+    <div class="metric">
+      <span class="sub">{t('Подгрузка экспертов', 'Expert streaming')}</span>
+      <strong
+        >{status.streaming == null
+          ? '—'
+          : status.streaming
+            ? t('Включена', 'Enabled')
+            : t('Выключена', 'Disabled')}</strong
+      >
+    </div>
+    <p class="sub">
+      {t(
+        'Фактический режим загрузки весов. SSE передаёт части ответа в чат независимо от этого режима.',
+        'This is the actual weight loading mode. SSE delivers the reply to chat independently of this setting.',
+      )}
+    </p>
+    {#if status.mode === 'auto' && status.plan}
+      {@const plan = status.plan}
+      <div class="metric">
+        <span class="sub">{t('План «Авто»', 'Auto plan')}</span>
+        <strong>{planStates[plan.state] ?? '—'}</strong>
+      </div>
+      {#if plan.state === 'cached'}
+        {#each [[t('Режим по плану', 'Planned regime'), plan.regime], [t('Слои GPU', 'GPU layers'), plan.gpu_layers], [t('Кэш экспертов в RAM', 'RAM expert cache'), plan.ram_expert_mib == null ? null : memory(plan.ram_expert_mib, t)], [t('Кэш экспертов на GPU', 'GPU expert cache'), plan.gpu_expert_mib == null ? null : memory(plan.gpu_expert_mib, t)]] as pair}
+          {#if pair[1] != null}
+            <div class="metric"><span class="sub">{pair[0]}</span><span class="mono">{pair[1]}</span></div>
+          {/if}
+        {/each}
+        {#if plan.streaming_declined}
+          <p class="sub">
+            {t('Планировщик отклонил подгрузку экспертов.', 'The planner declined expert streaming.')}
+            {plan.decline_reason ?? ''}
+          </p>
+        {/if}
+      {/if}
+    {/if}
+  {/if}
 {/snippet}
 
 {#snippet scope()}
@@ -733,6 +816,37 @@
       {@render source('threads', 'threads')}
     </Row>
     <HardwareInfo {t} {estimate} />
+    {#if modelsPage && !common && selected?.available && estimate && (estimate.warnings.includes('ram_low') || estimate.budget_mib == null)}
+      <div class="memory-options">
+        {#if estimate.warnings.includes('ram_low')}
+          <span class="sub">
+            {selected.experts
+              ? t(
+                  'Для MoE проверьте поддержку потока экспертов в BigMoeOnEdge.',
+                  'For MoE, check expert streaming support in BigMoeOnEdge.',
+                )
+              : t(
+                  'Перед загрузкой проверьте совместимость модели с BigMoeOnEdge.',
+                  'Check model compatibility with BigMoeOnEdge before loading.',
+                )}
+          </span>
+          {#if edit.engine !== 'bigmoe'}
+            <button type="button" onclick={configureBigMoe}
+              >{t('Настроить BigMoeOnEdge', 'Configure BigMoeOnEdge')}</button
+            >
+          {/if}
+          <button type="button" onclick={focusContext}>{t('Уменьшить контекст', 'Reduce context')}</button>
+          <button
+            type="button"
+            onclick={() => document.querySelector<HTMLInputElement>('.find input')?.focus()}
+            >{t('Выбрать другую модель', 'Choose another model')}</button
+          >
+        {/if}
+        <button type="button" disabled={checking} onclick={inspect}
+          >{t('Повторить замер', 'Measure again')}</button
+        >
+      </div>
+    {/if}
     {#if edit.engine === 'bigmoe'}
       {#if edit.mode === 'auto'}
         <p class="note sub">
@@ -796,8 +910,13 @@
   {/if}
 {/snippet}
 <form
+  id="profile-form"
+  bind:this={form}
+  hidden={!visible}
+  inert={!visible}
   onsubmit={(e) => {
     e.preventDefault()
+    if (!visible) return
     if (!blocked) onapply(false, selection)
     else if (problems) document.querySelector<HTMLElement>('.profile .error')?.focus()
   }}
@@ -894,7 +1013,7 @@
           {@render tools()}
         {:else}
           <h1>{tabs.find((tab) => tab[0] === section)?.[1]}</h1>
-          <HelpMe {t} {status} {busy} {section} {draft} />
+          {#if visible}<HelpMe {t} {status} {busy} {section} {draft} />{/if}
           {#if ['chat', 'memory', 'prompts', 'agent'].includes(section)}{@render scope()}{/if}
           {#if section === 'memory'}
             {@render engineFields()}
@@ -1012,6 +1131,19 @@
 </form>
 
 <style>
+  .memory-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .memory-options span {
+    flex-basis: 100%;
+  }
+  .memory-options button {
+    white-space: normal;
+    font-size: 0.9286rem;
+  }
   .scope {
     padding: 10px 12px;
     background: var(--surface-1);
@@ -1192,6 +1324,8 @@
   }
   .metric {
     display: flex;
+    gap: 12px;
+    overflow-wrap: anywhere;
     align-items: center;
     justify-content: space-between;
     border-top: 1px solid var(--border-1);

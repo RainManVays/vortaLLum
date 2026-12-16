@@ -321,3 +321,13 @@ fn commands_printed_as_markdown_or_json_stay_in_the_chat() {
         assert_eq!(history["messages"][1]["content"], text);
     }
 }
+
+#[test]
+fn distinguishes_exhausted_reasoning_budget_from_an_empty_response() {
+    for (finish, expected) in [("length", "reasoning_limit"), ("stop", "empty_reply")] {
+        let s = chat();
+        let err=s.run(request(),&AtomicBool::new(false),&mut |_,_|{},&mut |_|false,
+            Some(&mut |_,_|Ok(json!({"finish_reason":finish, "reasoning_content":"analysis", "content":" "})))).unwrap_err();
+        assert_eq!(err, expected);
+    }
+}

@@ -2,7 +2,7 @@
 //! in a server process and therefore has the process-local ordinal CUDA0.
 use super::{process, Result};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{path::Path, sync::atomic::AtomicBool};
 
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("GPU-").is_some_and(|s| {
@@ -42,22 +42,31 @@ fn parse_devices(output: &str) -> Option<Vec<Value>> {
     Some(devices)
 }
 
-fn smi(args: &[&str]) -> Option<String> {
-    process::capture(Path::new("/usr/bin/nvidia-smi"), args, None, 2).ok()
+fn smi(args: &[&str], cancel: &AtomicBool) -> Option<String> {
+    process::capture_cancel(Path::new("/usr/bin/nvidia-smi"), args, None, 2, cancel).ok()
 }
 
 pub fn cuda_devices() -> Option<Vec<Value>> {
-    parse_devices(&smi(&[
-        "--query-gpu=uuid,name,memory.total,memory.free,pci.bus_id",
-        "--format=csv,noheader,nounits",
-    ])?)
+    cuda_devices_cancel(&AtomicBool::new(false))
+}
+pub(super) fn cuda_devices_cancel(cancel: &AtomicBool) -> Option<Vec<Value>> {
+    parse_devices(&smi(
+        &[
+            "--query-gpu=uuid,name,memory.total,memory.free,pci.bus_id",
+            "--format=csv,noheader,nounits",
+        ],
+        cancel,
+    )?)
 }
 
-pub(crate) fn process_memory(pid: u32, id: &str) -> Option<u64> {
-    let output = smi(&[
-        "--query-compute-apps=gpu_uuid,pid,used_gpu_memory",
-        "--format=csv,noheader,nounits",
-    ])?;
+pub(crate) fn process_memory(pid: u32, id: &str, cancel: &AtomicBool) -> Option<u64> {
+    let output = smi(
+        &[
+            "--query-compute-apps=gpu_uuid,pid,used_gpu_memory",
+            "--format=csv,noheader,nounits",
+        ],
+        cancel,
+    )?;
     memory_for(&output, pid, id)
 }
 

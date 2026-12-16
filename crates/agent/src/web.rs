@@ -1,11 +1,9 @@
 //! One approved HTTPS GET. No redirects, ambient credentials or persistent cookies.
 use serde_json::Value;
 use std::{
-    io::{Read, Write},
     net::IpAddr,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
     time::{Duration, Instant},
 };
 use url::{Host, Url};
@@ -144,7 +142,7 @@ fn run(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     check(cancel, deadline)?;
-    let mut child = cmd
+    let child = cmd
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
@@ -152,40 +150,27 @@ fn run(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "web_dependency_missing")?;
-    let stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout
-            .take(max as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "web_read_failed")?;
-        if bytes.len() > max {
-            return Err("web_limit");
-        }
-        Ok(bytes)
-    });
-    let outcome: Result<_> = (|| {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input)
-            .map_err(|_| "web_request_failed")?;
-        loop {
-            check(cancel, deadline)?;
-            if let Some(status) = child.try_wait().map_err(|_| "web_request_failed")? {
-                return Ok(status);
+    let mut bytes = Vec::new();
+    let status = crate::child_io::collect(
+        child,
+        input,
+        cancel,
+        deadline,
+        |part| {
+            if bytes.len() + part.len() > max {
+                return Err("web_limit".into());
             }
-            thread::sleep(Duration::from_millis(30));
-        }
-    })();
-    if outcome.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let data = reader.join().map_err(|_| "web_read_failed")?;
-    let status = outcome?;
-    let bytes = data?;
+            bytes.extend_from_slice(part);
+            Ok(())
+        },
+        |_| Ok(()),
+    )
+    .map_err(|error| match error.to_string().as_str() {
+        "timeout" => "web_timeout",
+        "cancelled" => "cancelled",
+        "web_limit" => "web_limit",
+        _ => "web_request_failed",
+    })?;
     match status.code() {
         Some(0) => Ok(bytes),
         Some(63) => Err("web_limit".into()),
@@ -412,6 +397,7 @@ fn readable(bytes: &[u8], search: bool) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::thread;
 
     #[test]
     fn only_public_https() {

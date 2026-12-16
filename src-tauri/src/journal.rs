@@ -201,7 +201,7 @@ fn severity(kind: &str, payload: &Value) -> usize {
 
 // Allowlist the value domain as well as the field names. In particular,
 // rejected model output, command arguments and raw error messages are private.
-fn summary(data: &Value, payload: &Value) -> Value {
+pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
     let mut safe = json!({});
     for key in ["generation", "seq"] {
         if data[key].is_u64() {
@@ -220,6 +220,10 @@ fn summary(data: &Value, payload: &Value) -> Value {
         safe["error_code"] = json!(match code {
             "runtime_missing"
             | "runtime_changed"
+            | "empty_reply"
+            | "reasoning_limit"
+            | "streaming_declined"
+            | "streaming_unconfirmed"
             | "not_ready"
             | "out_of_memory"
             | "gpu_unavailable"

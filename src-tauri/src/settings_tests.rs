@@ -758,3 +758,45 @@ fn cpu_question(preset: &str, followup: bool) {
 
 #[path = "project_read_tests.rs"]
 mod project_read_tests;
+
+#[test]
+fn new_chat_starts_with_fresh_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, first) = init(&dir);
+    let mut cfg = first["chat"]["settings"].clone();
+    cfg["policy"] = json!("read");
+    cfg["agent"] = json!(true);
+    cfg["workspace"] = json!(dir.path());
+    let chat = call(&svc, "create_chat", json!({"settings":cfg})).unwrap();
+    let persisted = call(&svc, "read_chat", json!({"id":chat["id"]})).unwrap();
+    assert_eq!(persisted["settings"]["policy"], "ask_each");
+    assert_eq!(persisted["settings"]["workspace"], cfg["workspace"]);
+    assert_eq!(persisted["settings"]["agent"], true);
+}
+
+#[test]
+fn failed_worker_releases_active_slot_for_shutdown_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, first) = init(&dir);
+    let mut args = request(&first);
+    args["text"] = "Hello".into();
+    args["run_id"] = "broken".into();
+    args["settings"]["engine"] = "demo".into();
+    svc.api(
+        "send_message",
+        args.clone(),
+        Arc::new(|_| panic!("dropped event receiver")),
+    )
+    .unwrap();
+    let active = svc.active.lock().unwrap();
+    let (active, _) = svc
+        .finished
+        .wait_timeout_while(active, Duration::from_secs(3), |run| run.is_some())
+        .unwrap();
+    assert!(active.is_none());
+    drop(active);
+    svc.reset(false);
+    args["run_id"] = "retry".into();
+    call(&svc, "send_message", args).unwrap();
+    svc.reset(true);
+}

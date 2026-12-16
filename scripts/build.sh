@@ -4,7 +4,12 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 case "$#:${1-}" in
     0:) ;;
-    1:--release) npm run version:release ;;
+    1:--release)
+        npm run version:release
+        export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+        # Avoid shipping absolute checkout and dependency-cache paths.
+        source scripts/release-env.sh
+        ;;
     *) echo "Usage: $0 [--release]" >&2; exit 2 ;;
 esac
 npm ci --cache .cache/npm --prefer-offline --no-audit --no-fund

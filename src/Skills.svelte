@@ -8,6 +8,7 @@
   let { t, profiles = $bindable() }: { t: T; profiles: Profiles } = $props()
   type Skill = { path: string; name: string; description: string; error?: string }
   type Data = { items: Skill[]; suggested: string[]; missing: string[]; truncated: boolean }
+  let closed = false
   let path = $state(''),
     query = $state(''),
     error = $state(''),
@@ -46,7 +47,7 @@
     }
     const folders = [...new Set([...roots, folder])]
     await scan(folders)
-    if (!error) {
+    if (!closed && !error) {
       save(folders, enabled)
       path = ''
     }
@@ -54,7 +55,7 @@
   async function browse() {
     try {
       const dir = await api<string | null>('pick_folder')
-      if (dir) await add(dir)
+      if (!closed && dir) await add(dir)
     } catch {
       error = t('Вставьте путь к папке вручную.', 'Paste the folder path manually.')
     }
@@ -72,6 +73,9 @@
   }
   onMount(() => {
     scan()
+    return () => {
+      closed = true
+    }
   })
 </script>
 

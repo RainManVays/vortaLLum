@@ -92,6 +92,16 @@ export interface Model {
   projector: boolean
 }
 export interface Sample {
+  bmoe?: {
+    prefill_read_mib?: number
+    read_mib?: number
+    cache_hit_pct?: number
+    cache_resident_mib?: number
+    cache_budget_mib?: number
+    cache_evictions?: number
+    cache_rereads?: number
+    flash_wait_s_tok?: number
+  }
   budget?: { window: number; reserve: number; input: number; remaining: number; omitted: number }
   prompt_tokens?: number
   cache_n?: number
@@ -161,8 +171,10 @@ export interface Estimate {
   weights_mib: number
   context_mib: number
   buffers_mib: number
-  ram_mib: number
-  vram_mib: number
+  ram_mib: number | null
+  vram_mib: number | null
+  deficit_mib: number | null
+  budget_mib: number | null
   errors: string[]
   warnings: string[]
 }
@@ -175,7 +187,16 @@ export interface Status {
   ram_mib?: number
   vram_mib?: number
   peak_vram_mib?: number
-  streaming?: boolean
+  streaming?: boolean | null
+  plan?: {
+    state: 'cached' | 'unavailable' | 'none' | 'unconfirmed' | 'busy'
+    regime?: string
+    streaming_declined?: boolean | null
+    decline_reason?: string
+    ram_expert_mib?: number
+    gpu_expert_mib?: number
+    gpu_layers?: number
+  }
   engine?: string
   preset?: string
   mode?: string
@@ -217,6 +238,8 @@ edit_chat {id,patch:{title?,draft?,settings?:Settings}} -> Chat
 save_profiles {id,settings:Settings,profiles:Profiles,after_run_id?:string} -> {chat:Chat,profiles:Profiles} | {deferred:true,run_id,revision}
 tool_diagnostics {settings:Settings,tools_catalog:CustomTool[]} -> ToolDiagnostics
 help_me {question:string,guide:string,section:string,preset:string,engine:string} -> {answer:string}
+diagnostic_report {} -> string (sanitized JSON)
+save_diagnostic_report {report:string} -> string|null (native save dialog)
 cancel_help {} -> null
 Deferred save emits settings.applied {chat,profiles} or settings.failed {error} before run.finished.
 answer_question {run_id,call_id,answer:string|null} -> null

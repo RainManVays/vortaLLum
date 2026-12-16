@@ -61,7 +61,7 @@
       loading = false
     }
     await tick()
-    if (!modal.open) return
+    if (!modal?.open) return
     if (browsing) scrollTo('[data-current=true]')
     else editor?.focus({ preventScroll: true })
   }
@@ -103,7 +103,7 @@
           if (!stopping) {
             answer = result.answer
             await tick()
-            if (modal.open) scrollTo('article')
+            if (modal?.open) scrollTo('article')
           }
           break
         } catch (e) {

@@ -21,9 +21,6 @@ pub fn validate_path(field: &mut Value) -> Result<()> {
     let path = field.as_str().ok_or("invalid_path")?;
     if path.is_empty()
         || path.len() > 4096
-        || path.chars().any(|c| {
-            c.is_control() || matches!(c,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
         || !Path::new(path).components().all(|p| match p {
             Component::CurDir => true,
             Component::Normal(name) => visible(&name.to_string_lossy()),
@@ -67,6 +64,15 @@ fn path_arg<'a>(name: &str, args: &'a Value) -> Result<&'a Path> {
     Ok(Path::new(obj["path"].as_str().ok_or("invalid_path")?))
 }
 
+// Iterator::matches skips overlapping occurrences. A replacement must
+// reject both "aba" matches in "ababa", including multibyte equivalents.
+fn unique(text: &str, needle: &str) -> bool {
+    let (Some(first), Some(c)) = (text.find(needle), needle.chars().next()) else {
+        return false;
+    };
+    !text[first + c.len_utf8()..].contains(needle)
+}
+
 fn apply_ops(old: &str, args: &Value) -> Result<String> {
     let mut after = old.to_owned();
     for op in args["changes"][0]["operations"].as_array().unwrap() {
@@ -85,7 +91,7 @@ fn apply_ops(old: &str, args: &Value) -> Result<String> {
             Some("delete") => (op["old"].as_str().unwrap(), String::new()),
             _ => return Err("invalid_edit".into()),
         };
-        if after.matches(needle).count() != 1 {
+        if !unique(&after, needle) {
             return Err("expected_unique_match".into());
         }
         after = after.replacen(needle, &replacement, 1);
@@ -97,6 +103,12 @@ fn apply_ops(old: &str, args: &Value) -> Result<String> {
 }
 
 fn visible(component: &str) -> bool {
+    if component
+        .chars()
+        .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return false;
+    }
     let s = component.to_ascii_lowercase();
     !(s.starts_with('.')
         || matches!(
@@ -163,12 +175,21 @@ fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
     if m.len() > limit as u64 {
         return Err(format!("file_too_large: {} bytes, limit {limit} bytes", m.len()).into());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(m.len() as usize + 1);
     File::open(fd_path(file))?
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         return Err("file_too_large".into());
+    }
+    let observed = file.metadata()?;
+    if bytes.len() as u64 != m.len()
+        || observed.len() != m.len()
+        || observed.nlink() != 1
+        || observed.ctime() != m.ctime()
+        || observed.ctime_nsec() != m.ctime_nsec()
+    {
+        return Err("file_changed".into());
     }
     let text = String::from_utf8(bytes)
         .ok()
@@ -328,7 +349,7 @@ impl Workspace {
             args["content"].as_str().unwrap().to_owned()
         } else {
             let from = args["old_str"].as_str().unwrap();
-            if old.matches(from).count() != 1 {
+            if !unique(old, from) {
                 return Err("expected_unique_match".into());
             }
             old.replacen(from, args["new_str"].as_str().unwrap(), 1)
@@ -521,6 +542,12 @@ impl Workspace {
                 return Err("file_changed".into());
             }
         }
+        // The parent could have been replaced while staging or syncing.
+        if std::fs::read_link(fd_path(&self.root))? != self.path
+            || identity(&self.parent(path)?)? != edit.parent
+        {
+            return Err("file_changed".into());
+        }
         check_cancel(cancel)?;
         if edit.before.is_some() {
             stage.persist(&target)?;
@@ -558,7 +585,7 @@ impl Workspace {
                 let Ok(name) = item.file_name().into_string() else {
                     continue;
                 };
-                if !visible(&name) || name.chars().any(char::is_control) {
+                if !visible(&name) {
                     continue;
                 }
                 let child = path.join(name);
@@ -594,15 +621,45 @@ impl Workspace {
                     let Ok(snapshot) = read_text(&file, MAX_FILE) else {
                         continue;
                     };
-                    let Some((i, line)) = snapshot
-                        .text
-                        .lines()
-                        .enumerate()
-                        .find(|(_, l)| l.contains(needle))
-                    else {
+                    let mut found = None;
+                    for (i, line) in snapshot.text.lines().enumerate() {
+                        if i % 1024 == 0 {
+                            check_cancel(cancel)?;
+                            if Instant::now() > deadline {
+                                result.push_str("[truncated]");
+                                break 'walk;
+                            }
+                        }
+                        if let Some(at) = line.find(needle) {
+                            // A single minified line can be the entire 8 MiB
+                            // file. Keep the hit visible without copying it all.
+                            let start = if line.len() > MAX_TEXT / 2 {
+                                line.floor_char_boundary(at.saturating_sub(PAGE / 2))
+                            } else {
+                                0
+                            };
+                            let end = if line.len() > MAX_TEXT / 2 {
+                                line.floor_char_boundary(
+                                    (at + needle.len() + PAGE / 2).min(start + MAX_TEXT / 2),
+                                )
+                            } else {
+                                line.len()
+                            };
+                            let left = if start > 0 { "[…] " } else { "" };
+                            let right = if end < line.len() { " […]" } else { "" };
+                            found = Some(format!(
+                                "{}:{}: {left}{}{right}\n",
+                                child.display(),
+                                i + 1,
+                                &line[start..end]
+                            ));
+                            break;
+                        }
+                    }
+                    let Some(line) = found else {
                         continue;
                     };
-                    format!("{}:{}: {}\n", child.display(), i + 1, line)
+                    line
                 } else {
                     format!("{}\n", child.display())
                 };
@@ -759,6 +816,42 @@ mod tests {
             .set_len(MAX_FILE as u64 + 1)
             .unwrap();
         assert!(failure().starts_with("file_too_large"));
+    }
+
+    #[test]
+    fn ambiguous_overlapping_edits_require_a_more_specific_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), "яяяя").unwrap();
+        let mut w = Workspace::open(dir.path().to_str(), false).unwrap();
+        read(&mut w, json!({"path":"f"})).unwrap();
+        let replacement = json!({"path":"f","old_str":"яяя","new_str":"x"});
+        assert!(w.preview("replace_in_file", &replacement).is_err());
+        let patch = json!({"changes":[{"path":"f","operations":[{"kind":"insert_after","anchor":"яяя","text":"x"}]}]});
+        assert!(w.preview("apply_changes", &patch).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("f")).unwrap(),
+            "яяяя"
+        );
+    }
+
+    #[test]
+    fn search_keeps_a_match_in_a_large_line_and_omits_unsafe_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = format!("{}target-word{}", "я".repeat(90000), "📘".repeat(90000));
+        std::fs::write(dir.path().join("large"), line).unwrap();
+        std::fs::write(dir.path().join("misleading\u{202e}.txt"), "target-word").unwrap();
+        let w = Workspace::open(dir.path().to_str(), false).unwrap();
+        let out = w
+            .walk(
+                Path::new("."),
+                Some("target-word"),
+                None,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(out.contains("large:1:") && out.contains("target-word"));
+        assert!(!out.contains("misleading"));
+        assert!(out.len() < MAX_TEXT);
     }
 
     #[test]

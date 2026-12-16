@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { connectDrag } from './drag'
   import { listen } from '@tauri-apps/api/event'
   import {
     MessagesSquare,
@@ -18,7 +19,8 @@
   import { locale } from './help'
   import { api, errorHint, engineName, modeName, modelName, memory } from './backend'
   import type { Profiles, Settings, Chat, Bootstrap, Status, Model, AppEvent } from './contract'
-  import { event, type Run } from './run'
+  import { batchedEvents, currentEvent, event, type Run } from './run'
+  import { Session, rememberPosition, draftWriter } from './session.svelte'
   import Conversation from './Conversation.svelte'
   import Setup from './Setup.svelte'
   import type { ComponentProps } from 'svelte'
@@ -29,7 +31,7 @@
   type Page = 'chat' | 'models' | 'settings'
   let page = $state<Page>('chat'),
     section = $state('chat')
-  let chat = $state<Chat>(),
+  let chat = $state.raw<Session>(),
     chats = $state<Chat[]>([])
   let defaults = $state<Settings>(),
     draft = $state<Settings>()
@@ -41,6 +43,7 @@
   let run = $state<Run>()
   let error = $state(''),
     notice = $state('')
+  let errorChat = $state('')
   let locked = $state(false),
     stopping = $state(false)
   let busy = $derived(!!run || locked)
@@ -74,7 +77,6 @@
   )
   let savingNavigation = false
   let nextSection = 'chat'
-  let historyVersion = $state(0)
   let profileVersion = $state(0)
   let usage = $derived(
     run?.chat === chat?.id && run && !loadingOnly ? run.usage : chat?.messages?.at(-1)?.usage,
@@ -152,6 +154,7 @@
       } as Record<string, string>
     )[run?.phase ?? ''] ?? t('Подготовка', 'Preparing'),
   )
+  const drafts = draftWriter((id, draft) => api('edit_chat', { id, patch: { draft } }), report)
   let started = $state(false)
   $effect(() => {
     document.documentElement.dataset.theme =
@@ -162,13 +165,20 @@
   })
   let cutoff = window.matchMedia('(min-width: 1040px)')
   onMount(() => {
+    const disconnectDrag = connectDrag()
     let unlisten: (() => void) | undefined
     let disposed = false
     const resize = () => (side = cutoff.matches)
     const follow = () => (dark = scheme.matches)
     scheme.addEventListener('change', follow)
     cutoff.addEventListener('change', resize)
-    listen<AppEvent>('vortallum', ({ payload }) => receive(payload))
+    const events = batchedEvents(receive)
+    listen<AppEvent>('vortallum', ({ payload }) => {
+      if (disposed || !run) return
+      if (!run.id && payload.v === 1 && payload.kind === 'run.started' && payload.session_id === run.chat)
+        run.id = payload.run_id
+      if (currentEvent(run, payload)) events.push(payload)
+    })
       .then((stop) => {
         if (disposed) return stop()
         unlisten = stop
@@ -182,12 +192,15 @@
     return () => {
       disposed = true
       clearInterval(timer)
+      events.dispose()
+      disconnectDrag()
       unlisten?.()
       scheme.removeEventListener('change', follow)
       cutoff.removeEventListener('change', resize)
     }
   })
-  function report(e: unknown) {
+  function report(e: unknown, owner = '') {
+    errorChat = owner
     notice = ''
     error = String(e)
   }
@@ -200,7 +213,7 @@
         return
       }
       setup = undefined
-      chat = data.chat
+      chat = new Session(data.chat)
       catalogRoot = data.chat.settings.models_root
       chats = data.chats
       catalog = data.models
@@ -245,9 +258,9 @@
     const n = ++requestNo
     try {
       const results = await api<Chat[]>('list_chats', { query: q })
-      if (n === requestNo) chats = results
+      if (n === requestNo && q === query) chats = results
     } catch (e) {
-      report(e)
+      if (n === requestNo && q === query) report(e)
     }
   }
   $effect(() => {
@@ -283,11 +296,11 @@
     else if (modal.hasAttribute('data-help')) modal.close()
   }
   function navigate(target: Page, initial = 'chat', force = false) {
+    if (!force && locked) return
     if (!force && pending && target !== 'chat') {
       notice = t('Настройки ожидают завершения ответа.', 'Settings will apply after the reply.')
       return
     }
-    const rescan = page === 'settings'
     if (
       !force &&
       page !== 'chat' &&
@@ -302,12 +315,15 @@
       discard.showModal()
       return
     }
+    // Keep the frequently reopened context form for this chat. Models have a
+    // separate layout. Never mount a hidden form just because a chat was edited.
+    const keep = target !== 'chat' || page === 'settings' || (page === 'chat' && !!draft)
+    if (target !== 'chat' && (page !== 'chat' || target === 'models')) profileVersion++
     page = target
-    profileVersion++
     section = initial
-    draft = chat ? $state.snapshot(chat.settings) : undefined
-    profiles = savedProfiles ? $state.snapshot(savedProfiles) : undefined
-    if (chat && (rescan || catalogRoot !== chat.settings.models_root))
+    draft = keep && chat ? $state.snapshot(chat.settings) : undefined
+    profiles = keep && savedProfiles ? $state.snapshot(savedProfiles) : undefined
+    if (chat && catalogRoot !== chat.settings.models_root)
       reloadCatalog(chat.settings.models_root)
   }
   let catalogRoot = ''
@@ -325,24 +341,38 @@
       }
     }
   }
-  async function open(id?: string, initialDraft = '') {
-    if (!chat || locked) return
+  async function open(id?: string, initialDraft = '', search = '') {
+    if (!chat || locked || page !== 'chat') return
     locked = true
     try {
-      const next = id
+      const unsaved = id ? await drafts.wait(id) : undefined
+      const previous = run
+      let next = id
         ? await api<Chat>('read_chat', { id })
-        : await api<Chat>('create_chat', { settings: chat.settings })
+        : await api<Chat>('create_chat', { settings: { ...chat.settings, policy: 'ask_each' } })
+      // A read started before run.finished may contain only part of the turn.
+      if (id && previous?.chat === id && previous !== run)
+        next = await api<Chat>('read_chat', { id, background: true })
+      if (unsaved !== undefined) next.draft = unsaved
       if (!id && initialDraft) {
         next.draft = initialDraft
         await api('edit_chat', { id: next.id, patch: { draft: initialDraft } })
       }
       if (!id) query = ''
-      chat = next
-      error = notice = ''
+      const needle = search.trim().toLowerCase()
+      if (needle) {
+        const index = next.messages?.findIndex((m) => m.content?.toLowerCase().includes(needle)) ?? -1
+        if (index >= 0) rememberPosition(next.id, { index, offset: 0 })
+      }
+      draft = undefined
+      profiles = undefined
+      chat = new Session(next)
+      if (errorChat !== next.id) error = notice = ''
       if (!cutoff.matches) side = false
       if (catalogRoot !== next.settings.models_root) await reloadCatalog(next.settings.models_root)
-      await history()
-      historyVersion++
+      history()
+      await tick()
+      document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
     } catch (e) {
       report(e)
     } finally {
@@ -501,6 +531,7 @@
         attachment_ids: attachments.map((a) => a.id),
         run_id,
       })
+      drafts.sent(id, text)
       history()
     } catch (e) {
       if (chat.id === id) {
@@ -516,10 +547,12 @@
   }
   async function receive(e: AppEvent) {
     if (!run) return
-    if (!run.id && e.kind === 'run.started' && e.session_id === run.chat) run.id = e.run_id
     if (!event(run, e)) return
-    if (e.kind === 'model.state' || e.kind === 'metrics.sample') status = { ...status, ...e.payload }
+    // A new engine snapshot must not inherit the previous model's plan or expert mode.
+    if (e.kind === 'model.state' && (e.payload.engine || e.payload.state === 'empty')) status = e.payload
+    else if (e.kind === 'model.state' || e.kind === 'metrics.sample') status = { ...status, ...e.payload }
     if (pending?.run === e.run_id && e.kind === 'settings.applied') {
+      run.changedSettings = true
       savedProfiles = e.payload.profiles
       if (chat?.id === pending.id) chat.settings = e.payload.chat.settings
       recovery = pending = undefined
@@ -536,11 +569,13 @@
     }
     if (e.kind === 'run.finished') {
       const id = run.chat
+      const changedSettings = run.changedSettings
       if (e.payload.error) {
-        report(e.payload.error)
+        report(e.payload.error, id)
         if (!String(e.payload.error).startsWith('context_full')) previousProfile()
       } else if (e.payload.status === 'cancelled') notice = t('Остановлено', 'Stopped')
       try {
+        if (chat?.id !== id) return
         const updated = await api<Chat>('read_chat', { id, background: true })
         if (chat?.id === id) {
           const last = chat.messages?.at(-1) as import('./run').Stored | undefined
@@ -554,7 +589,7 @@
           }
           chat.attachments = updated.attachments ?? []
           if (!chat.draft && e.payload.status !== 'completed' && updated.draft) chat.draft = updated.draft
-          chat.messages = updated.messages
+          chat.messages = updated.messages ?? []
           chat.title = updated.title
         }
       } catch (err) {
@@ -563,11 +598,12 @@
         run = undefined
         loadingOnly = false
         stopping = false
-        if (chat && chat.id !== id && !pending) {
+        if (changedSettings && chat && chat.id !== id && !pending) {
           const current = chat
+          const before = current.settings
           api<Chat>('read_chat', { id: current.id, background: true })
             .then((fresh) => {
-              if (current === chat) current.settings = fresh.settings
+              if (current === chat && current.settings === before) current.settings = fresh.settings
             })
             .catch(report)
         }
@@ -578,10 +614,12 @@
   }
   async function stop() {
     if (!run?.id || stopping) return
+    const owner = run
     stopping = true
     try {
-      await api('cancel_run', { run_id: run.id })
+      await api('cancel_run', { run_id: owner.id })
     } catch (e) {
+      if (owner !== run) return
       report(e)
       stopping = false
     }
@@ -593,6 +631,7 @@
     try {
       await api('answer_question', { run_id: run.id, call_id, answer: value })
     } catch (e) {
+      if (run?.question !== question) return
       question.sending = false
       report(e)
     }
@@ -604,6 +643,7 @@
     try {
       await api('decide_tool', { run_id: run.id, call_id, allow })
     } catch (e) {
+      if (!run?.calls.includes(call) || call.status !== 'executing' || call.decision) return
       call.status = 'pending'
       report(e)
     }
@@ -644,7 +684,7 @@
     }
     if (e.code === 'KeyS' && page !== 'chat') {
       e.preventDefault()
-      document.querySelector('form')?.requestSubmit()
+      document.querySelector<HTMLFormElement>('#profile-form:not([hidden])')?.requestSubmit()
     }
     if (e.code === 'KeyN' && page === 'chat') {
       e.preventDefault()
@@ -714,15 +754,16 @@
           {#if error && errorHint(error, t)}{errorHint(error, t)} <code>{error}</code>{:else}{error ||
               notice}{/if}
         </span>
-        {#if error && fallback && page === 'chat' && !error.startsWith('context_full')}
+        {#if error && errorChat && errorChat !== chat?.id && page === 'chat'}
+          <button disabled={locked} onclick={() => open(errorChat)}>{t('К диалогу', 'Go to chat')}</button>
+        {:else if error && fallback && page === 'chat' && !error.startsWith('context_full')}
           <button disabled={busy} onclick={reviewFallback}
             >{t('Вернуть рабочий профиль', 'Restore working profile')} · {modelName(
               undefined,
               fallback.preset ?? '',
             )}</button
           >
-        {/if}
-        {#if error.startsWith('context_full') && page === 'chat'}
+        {:else if error.startsWith('context_full') && page === 'chat'}
           <button onclick={() => navigate('settings', 'chat')}>{t('Изменить окно', 'Adjust window')}</button>
           <button onclick={prepareContinuation}>{t('Продолжить с резюме', 'Continue with a summary')}</button>
         {/if}
@@ -758,10 +799,11 @@
     {/if}
     <main>
       {#if chat && defaults}
-        {#if page === 'chat'}
-          {#key historyVersion}
+        {#key chat}
             <Conversation
+              visible={page === 'chat'}
               {chat}
+              {drafts}
               {chats}
               {side}
               bind:query
@@ -784,18 +826,24 @@
               settings={(initial) => navigate('settings', initial)}
               models={() => navigate('models')}
             />
-          {/key}
-        {:else if draft && profiles && savedProfiles}
+        {/key}
+        {#if draft && profiles && savedProfiles}
           {#key profileVersion}
             <Profile
               {t}
+              visible={page !== 'chat'}
               initial={section}
               modelsPage={page === 'models'}
               bind:draft
               bind:profiles
               {savedProfiles}
               {toolNames}
-              bind:catalog
+              {catalog}
+              onscan={(root, models) => {
+                scanId++
+                catalogRoot = root
+                catalog = models
+              }}
               saved={chat.settings}
               {defaults}
               {status}
@@ -912,7 +960,7 @@
         onclick={() => {
           discard.close()
           savingNavigation = true
-          document.querySelector<HTMLFormElement>('form')?.requestSubmit()
+          document.querySelector<HTMLFormElement>('#profile-form:not([hidden])')?.requestSubmit()
           savingNavigation = false
         }}>{deferrable ? t('Применить после ответа', 'Apply after reply') : t('Сохранить', 'Save')}</button
       >

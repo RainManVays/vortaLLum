@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { listen } from '@tauri-apps/api/event'
+  import { onDrag } from './drag'
   import { ArrowLeftRight, FolderOpen, Check, LoaderCircle, X } from 'lucide-svelte'
   import type { Chat } from './contract'
   import type { T } from './help'
@@ -107,19 +107,12 @@
       reading = false
     }
   }
-  onMount(() => {
-    let live = true
-    const handle = listen<{ paths: string[] }>('tauri://drag-drop', ({ payload }) => {
-      if (!live || !modal.open || reading || done) return
-      clear()
-      if (payload.paths.length === 1) path = payload.paths[0]
-      else error = t('Выберите один путь.', 'Choose one path.')
-    }).catch(() => undefined)
-    return () => {
-      live = false
-      handle.then((fn) => fn?.())
-    }
-  })
+  onMount(() => onDrag('drag-drop', (paths) => {
+    if (!modal.open || reading || done) return
+    clear()
+    if (paths.length === 1) path = paths[0]
+    else error = t('Выберите один путь.', 'Choose one path.')
+  }))
 </script>
 
 <button

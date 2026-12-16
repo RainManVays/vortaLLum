@@ -6,16 +6,17 @@ use std::sync::atomic::AtomicBool;
 
 fn count(api: &Api, body: &Value, cancel: &AtomicBool) -> Result<usize> {
     check(cancel)?;
-    let template = api.json("POST /apply-template", body.clone(), cancel)?;
-    let prompt = template["prompt"].as_str().ok_or("malformed_template")?;
+    let mut template = api.json("POST /apply-template", body, cancel)?;
+    if !template["prompt"].is_string() {
+        return Err("malformed_template".into());
+    }
     check(cancel)?;
-    let result = api.json(
-        "POST /tokenize",
-        json!({"content":prompt,"add_special":true,"parse_special":true}),
-        cancel,
-    )?;
+    let mut input = json!({"add_special":true,"parse_special":true});
+    input["content"] = template["prompt"].take();
+    let result = api.json("POST /tokenize", input, cancel)?;
     result["tokens"]
         .as_array()
+        .filter(|tokens| !tokens.is_empty() && tokens.iter().all(Value::is_i64))
         .map(Vec::len)
         .ok_or_else(|| "malformed_token_count".into())
 }
@@ -38,15 +39,29 @@ fn fit(
     reserve: usize,
     mut measure: impl FnMut(&Value) -> Result<usize>,
 ) -> Result<Value> {
-    let messages = body["messages"].take();
-    let all = messages.as_array().ok_or("invalid_messages")?;
+    if reserve >= window {
+        return Err("context_full: no room for input".into());
+    }
+    let all = body["messages"].as_array().ok_or("invalid_messages")?;
     let turns = all
         .iter()
         .enumerate()
         .filter_map(|(i, m)| (m["role"] == "user").then_some(i))
         .collect::<Vec<_>>();
     let prefix = *turns.first().ok_or("invalid_messages")?;
-    let limit = window.saturating_sub(reserve);
+    let limit = window - reserve;
+    // Move whole Value entries while adjusting the boundary. This also keeps
+    // large attachments and tool output single-owned throughout the search.
+    let mut removed = Vec::new();
+    let mut select = |body: &mut Value, index: usize| {
+        let messages = body["messages"].as_array_mut().unwrap();
+        let wanted = turns[index] - prefix;
+        if wanted > removed.len() {
+            removed.extend(messages.drain(prefix..prefix + (wanted - removed.len())));
+        } else if wanted < removed.len() {
+            messages.splice(prefix..prefix, removed.drain(wanted..));
+        }
+    };
     // Keep the most recent user request with all assistant/tool pairs generated
     // since it. Search for the longest suffix that leaves room for the reply.
     let mut lo = 0;
@@ -54,11 +69,13 @@ fn fit(
     let mut best = None;
     let mut index = 0;
     loop {
-        let start = turns[index];
-        body["messages"] =
-            Value::Array(all[..prefix].iter().chain(&all[start..]).cloned().collect());
-        let n = measure(body)?;
-        if n <= limit {
+        select(body, index);
+        let n = match measure(body) {
+            Ok(n) => Some(n),
+            Err(e) if e.starts_with("context_full") || e == "response_too_large" => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(n) = n.filter(|n| *n <= limit) {
             best = Some((index, n));
             if index == lo {
                 break;
@@ -66,7 +83,10 @@ fn fit(
             hi = index - 1;
         } else {
             if index == turns.len() - 1 {
-                return Err(format!("context_full: {n} + {reserve} > {window}"));
+                return Err(n.map_or_else(
+                    || "context_full".into(),
+                    |n| format!("context_full: {n} + {reserve} > {window}"),
+                ));
             }
             lo = index + 1;
         }
@@ -76,21 +96,52 @@ fn fit(
         index = lo + (hi - lo) / 2;
     }
     let (dropped, n) = best.ok_or("context_full")?;
-    if index != dropped {
-        body["messages"] = Value::Array(
-            all[..prefix]
-                .iter()
-                .chain(&all[turns[dropped]..])
-                .cloned()
-                .collect(),
-        );
-    }
+    select(body, dropped);
     Ok(json!({"window":window,"reserve":reserve,"input":n,"omitted":dropped,"remaining":limit-n}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_histories_restore_the_longest_suffix_without_copying_tool_output() {
+        let mut messages = vec![json!({"role":"system"}), json!({"role":"system"})];
+        for i in 0..21 {
+            messages.extend([
+                json!({"role":"user","i":i}),
+                json!({"role":"assistant"}),
+                json!({"role":"tool","content":"Z".repeat(8192)}),
+            ]);
+        }
+        let source = json!({"messages":messages});
+        for keep in 1..=21 {
+            let mut body = source.clone();
+            let last = body["messages"][64]["content"].as_str().unwrap().as_ptr();
+            let plan = fit(&mut body, 2 + keep * 3 + 100, 100, |b| {
+                let len = b["messages"].as_array().unwrap().len();
+                if len > 2 + keep * 3 {
+                    Err("context_full: tokenization".into())
+                } else {
+                    Ok(len)
+                }
+            })
+            .unwrap();
+            assert_eq!(plan["omitted"], 21 - keep);
+            assert_eq!(body["messages"][2]["i"], 21 - keep);
+            assert_eq!(
+                body["messages"][1 + 3 * keep]["content"]
+                    .as_str()
+                    .unwrap()
+                    .as_ptr(),
+                last
+            );
+        }
+        assert!(fit(&mut source.clone(), 100, 100, |_| panic!()).is_err());
+        assert_eq!(
+            fit(&mut source.clone(), 101, 100, |_| Err("cancelled".into())).unwrap_err(),
+            "cancelled"
+        );
+    }
     #[test]
     fn keeps_only_complete_turns() {
         let all = json!({"tools":[{"name":"test"}],"messages":[

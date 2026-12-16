@@ -19,6 +19,8 @@ export interface Run {
   tool_diagnostics?: Message['tool_diagnostics']
   usage?: Usage
   seq: number
+  generation?: number
+  changedSettings?: boolean
   model: string
   question?: { call_id: string; question: string; options: string[]; text: string; sending: boolean }
   phase: string
@@ -33,8 +35,18 @@ export interface Stored extends Message {
   status?: string
   diff?: string
 }
+export function currentEvent(run: Run, e: AppEvent) {
+  return (
+    e.v === 1 &&
+    e.session_id === run.chat &&
+    e.run_id === run.id &&
+    e.seq > run.seq &&
+    (run.generation == null || e.generation === run.generation)
+  )
+}
 export function event(run: Run, e: AppEvent) {
-  if (e.v !== 1 || e.session_id !== run.chat || e.run_id !== run.id || e.seq <= run.seq) return false
+  if (!currentEvent(run, e)) return false
+  run.generation ??= e.generation
   run.seq = e.seq
   const p = e.payload
   const call = run.calls.find((c) => c.call_id === p.call_id)
@@ -90,27 +102,91 @@ export function event(run: Run, e: AppEvent) {
   }
   return true
 }
-export function savedCall(messages: Stored[], msg: Stored) {
-  const match = messages.find(
-    (m) => m.run_id === msg.run_id && m.tool_calls?.some((c) => c.id === msg.tool_call_id),
-  )
-  const fn = match?.tool_calls?.find((c) => c.id === msg.tool_call_id)?.function
-  let args = fn?.arguments
-  try {
-    if (typeof args === 'string') args = JSON.parse(args)
-  } catch {
-    /* display malformed arguments verbatim */
+// Tool call ids can repeat in different turns. Index once, then decode arguments
+// only for the rows currently being shown.
+export function indexCalls(messages: Stored[]) {
+  type Call = { name: string; arguments: unknown }
+  const functions = new Map<string, Map<string, Call>>()
+  const byRun = new Map<string, { name: string; status: string }[]>()
+  function lookup(msg: Stored) {
+    return functions.get(msg.run_id ?? '')?.get(msg.tool_call_id ?? '')
+  }
+  function status(msg: Stored) {
+    return (
+      msg.tool_status ??
+      (!msg.status || ['pending', 'executing'].includes(msg.status) ? 'imported' : msg.status)
+    )
+  }
+  for (const msg of messages) {
+    if (!msg.tool_calls?.length) continue
+    const id = msg.run_id ?? ''
+    const calls = functions.get(id) ?? new Map()
+    for (const call of msg.tool_calls) calls.set(call.id, call.function)
+    functions.set(id, calls)
+  }
+  for (const msg of messages) {
+    if (!msg.run_id || msg.role !== 'tool') continue
+    const calls = byRun.get(msg.run_id) ?? []
+    calls.push({ name: lookup(msg)?.name ?? 'tool', status: status(msg) })
+    byRun.set(msg.run_id, calls)
+  }
+  function details(msg: Stored) {
+    const fn = lookup(msg)
+    let args = fn?.arguments
+    try {
+      if (typeof args === 'string') args = JSON.parse(args)
+    } catch {
+      /* display malformed arguments verbatim */
+    }
+    return {
+      name: fn?.name ?? 'tool',
+      args,
+      status: status(msg),
+      diff: msg.tool_diff ?? msg.diff,
+      runner: msg.runner,
+      code: msg.code,
+      decision: msg.tool_decision,
+      result: msg.content,
+    }
+  }
+  return { byRun, details }
+}
+
+// Batch adjacent deltas for a single stream. Decisions, transitions, resets and
+// completion must observe every preceding delta, even within the same frame.
+export function batchedEvents(consume: (event: AppEvent) => void) {
+  let pending: AppEvent | undefined
+  let timer: ReturnType<typeof setTimeout>
+  function flush() {
+    clearTimeout(timer)
+    const event = pending
+    pending = undefined
+    if (event) consume(event)
   }
   return {
-    name: fn?.name ?? 'tool',
-    args,
-    status:
-      msg.tool_status ??
-      (!msg.status || ['pending', 'executing'].includes(msg.status) ? 'imported' : msg.status),
-    diff: msg.tool_diff ?? msg.diff,
-    runner: msg.runner,
-    code: msg.code,
-    decision: msg.tool_decision,
-    result: msg.content,
+    push(e: AppEvent) {
+      if (
+        pending &&
+        e.run_id === pending.run_id &&
+        e.session_id === pending.session_id &&
+        e.v === pending.v &&
+        e.generation === pending.generation
+      ) {
+        if (e.seq <= pending.seq) return
+        if (e.kind === pending.kind && !e.payload.reset) {
+          pending.seq = e.seq
+          pending.payload.text += e.payload.text ?? ''
+          return
+        }
+      }
+      flush()
+      if (e.kind !== 'message.delta' && e.kind !== 'reasoning.delta') return consume(e)
+      pending = { ...e, payload: { ...e.payload, text: e.payload.text ?? '' } }
+      timer = setTimeout(flush, 25)
+    },
+    dispose() {
+      clearTimeout(timer)
+      pending = undefined
+    },
   }
 }

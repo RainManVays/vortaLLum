@@ -1,6 +1,8 @@
 <script lang="ts">
   import Transfer from './Transfer.svelte'
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
+  import Transcript from './Transcript.svelte'
+  import { lastPosition, type draftWriter } from './session.svelte'
   import {
     Plus,
     Search,
@@ -27,7 +29,7 @@
   import type { Chat, Settings, Profiles, Attachment } from './contract'
   import type { T } from './help'
   import { api, engineName, modelName } from './backend'
-  import { savedCall, type Run, type Stored } from './run'
+  import { indexCalls, type Run, type Stored } from './run'
   import logo from '../src-tauri/icons/icon.png'
   import Tool from './Tool.svelte'
   import ToolSnapshot from './ToolSnapshot.svelte'
@@ -41,7 +43,9 @@
 
   let {
     t,
+    visible,
     chat,
+    drafts,
     chats,
     side,
     query = $bindable(),
@@ -64,11 +68,13 @@
     models,
   }: {
     t: T
+    visible: boolean
     chat: Chat
+    drafts: ReturnType<typeof draftWriter>
     chats: Chat[]
     side: boolean
     query: string
-    open: (id?: string) => Promise<void>
+    open: (id?: string, initialDraft?: string, search?: string) => Promise<void>
     save: (s: Settings) => Promise<void>
     send: (text: string) => Promise<void>
     stop: () => void
@@ -94,7 +100,7 @@
   let hasImages = $derived(files.some((f) => f.mime.startsWith('image/')))
   let blocked = $derived(busy || attaching || hasImages)
   let title = $state('')
-  let stick = $state(true)
+  let stick = $state(untrack(() => !lastPosition(chat.id)))
   let current = $derived(chat.settings)
   let demo = $derived(current.engine === 'demo')
   let active = $derived(run?.chat === chat.id ? run : undefined)
@@ -107,17 +113,7 @@
   let localTools = $derived(
     diagnostics.report?.tools.filter((tool) => tool.available).map((tool) => tool.name) ?? [],
   )
-  let callsByRun = $derived.by(() => {
-    const runs = new Map<string, { name: string; status: string }[]>()
-    for (const msg of messages) {
-      if (!msg.run_id || msg.role !== 'tool') continue
-      const { name, status } = savedCall(messages, msg)
-      const calls = runs.get(msg.run_id) ?? []
-      calls.push({ name, status })
-      runs.set(msg.run_id, calls)
-    }
-    return runs
-  })
+  let calls = $derived(indexCalls(messages))
   let starter = $derived(
     current.agent
       ? (
@@ -175,8 +171,8 @@
   const localTime = $derived(
     new Intl.DateTimeFormat(t('ru', 'en'), { hour: '2-digit', minute: '2-digit', hour12: false }),
   )
-  let date = (n: number) =>
-    new Date(n * 1000).toLocaleDateString(t('ru', 'en'), { day: 'numeric', month: 'short' })
+  const localDate = $derived(new Intl.DateTimeFormat(t('ru', 'en'), { day: 'numeric', month: 'short' }))
+  const date = (n: number) => localDate.format(n * 1000)
   function bottom() {
     stick = true
     if (feed) feed.scrollTop = feed.scrollHeight
@@ -184,33 +180,21 @@
   $effect(() => {
     void messages.length
     void active?.seq
-    if (stick) tick().then(bottom)
+    if (stick)
+      tick().then(() => {
+        if (stick && feed?.isConnected) bottom()
+      })
   })
-  // Keep the latest keystroke queued when SQLite is slower than typing.
-  let queued: { id: string; text: string } | undefined
-  let persist: Promise<void> | undefined
-  async function flush() {
-    while (queued) {
-      const { id, text } = queued
-      queued = undefined
-      try {
-        await api('edit_chat', { id, patch: { draft: text } })
-      } catch (e) {
-        report(e)
-      }
-    }
-    persist = undefined
-  }
   function input(text: string) {
     chat.draft = text
-    const id = chat.id
-    queued = { id, text }
-    persist ??= flush()
+    drafts.input(chat.id, text)
   }
   async function pick() {
+    const owner = chat
     try {
       const path = await api<string | null>('pick_folder')
-      if (path) await save({ ...current, workspace: path, policy: 'ask_each' })
+      if (path && chat === owner && editor?.isConnected && !busy)
+        await save({ ...current, workspace: path, policy: 'ask_each' })
     } catch (e) {
       report(e)
     }
@@ -239,7 +223,7 @@
   async function submit() {
     if (!chat.draft.trim() || blocked) return
     const id = chat.id
-    while (persist) await persist
+    await drafts.wait(id)
     if (id !== chat.id || blocked || !editor?.isConnected) return
     stick = true
     await send(chat.draft)
@@ -254,8 +238,11 @@
   async function renameChat() {
     if (!title.trim()) return
     try {
-      await api('edit_chat', { id: chat.id, patch: { title: title.trim() } })
-      chat.title = title.trim()
+      const owner = chat
+      const next = title.trim()
+      await api('edit_chat', { id: owner.id, patch: { title: next } })
+      if (chat !== owner || !rename?.isConnected) return
+      chat.title = next
       rename.close()
       history()
     } catch (e) {
@@ -264,7 +251,7 @@
   }
 </script>
 
-<div class="chat">
+<div class="chat" class:parked={!visible} inert={!visible}>
   {#if side}
     <aside>
       <button class="primary new" onclick={() => open()} title={newChat + ' · Ctrl+N'}
@@ -281,7 +268,11 @@
       <div class="eyebrow">{query ? t('Результаты', 'Results') : t('Недавние', 'Recent')}</div>
       <div class="history">
         {#each chats as item (item.id)}
-          <button class:selected={item.id === chat.id} title={item.title} onclick={() => open(item.id)}>
+          <button
+            class:selected={item.id === chat.id}
+            title={item.title}
+            onclick={() => open(item.id, '', query)}
+          >
             {#if item.id === run?.chat}<LoaderCircle class="spin" />{:else}<MessageSquare />{/if}
             <span class="grow ellipsis">{item.title || newChat}</span><small>{date(item.updated_at)}</small>
           </button>
@@ -322,11 +313,7 @@
       {/if}
       <button class="plain" onclick={() => settings('prompts')}><BookOpen />{t('Промпты', 'Prompts')}</button>
     </div>
-    <div
-      class="feed"
-      bind:this={feed}
-      onscroll={() => (stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60)}
-    >
+    <div class="feed" bind:this={feed}>
       {#if isEmpty}
         <div class="welcome">
           <img src={logo} alt="" />
@@ -347,65 +334,67 @@
         </div>
       {:else}
         <div class="thread">
-          {#each messages as msg}
-            {@const at = msg.created_at == null ? undefined : new Date(msg.created_at * 1000)}
-            {#if msg.role === 'user'}
-              <article class="user">
-                <div>
-                  {msg.content}{#if msg.attachments?.length}<AttachmentList
-                      {t}
-                      files={msg.attachments}
-                    />{/if}{#if msg.run_status && ['failed', 'interrupted', 'cancelled'].includes(msg.run_status)}
-                    <small class="outcome"
-                      >{msg.run_status === 'failed'
-                        ? t('Ошибка', 'Failed')
-                        : msg.run_status === 'cancelled'
-                          ? t('Остановлено', 'Cancelled')
-                          : t('Прервано', 'Interrupted')}</small
-                    >
-                  {/if}
-                </div>
-                {#if at}<time title={at.toLocaleString(t('ru', 'en'))} datetime={at.toISOString()}
-                    >{localTime.format(at)}</time
-                  >{/if}
-                <button
-                  class="icon"
-                  title={t('В черновик', 'Reuse prompt')}
-                  aria-label={t('В черновик', 'Reuse prompt')}
-                  onclick={() => prompt(msg.content)}><RotateCw /></button
-                >
-              </article>
-              {#if msg.run_id && active?.id === msg.run_id && active.tool_diagnostics}
-                <ToolSnapshot {t} report={active.tool_diagnostics} calls={active.calls} live />
-              {:else if msg.tool_diagnostics}
-                <ToolSnapshot
-                  {t}
-                  report={msg.tool_diagnostics}
-                  calls={callsByRun.get(msg.run_id ?? '') ?? []}
-                />
-              {/if}
-            {:else if msg.role === 'tool'}
-              {#if !active || msg.run_id !== active.id}<Tool {t} {...savedCall(messages, msg)} />{/if}
-            {:else if msg.role === 'assistant' && msg.content}
-              <article>
-                <div class="author">
-                  <img src={logo} alt="" />vortaLLum
-                  {#if msg.profile?.preset}<span class="sub ellipsis" title={msg.profile.preset}
-                      >{modelName(undefined, msg.profile.preset)} · {engineName(msg.profile.engine, t)} · {msg
-                        .profile.context}</span
-                    >{/if}
+          <Transcript id={chat.id} {messages} bind:stick>
+            {#snippet children(msg)}
+              {@const at = msg.created_at == null ? undefined : new Date(msg.created_at * 1000)}
+              {#if msg.role === 'user'}
+                <article class="user">
+                  <div>
+                    {msg.content}{#if msg.attachments?.length}<AttachmentList
+                        {t}
+                        files={msg.attachments}
+                      />{/if}{#if msg.run_status && ['failed', 'interrupted', 'cancelled'].includes(msg.run_status)}
+                      <small class="outcome"
+                        >{msg.run_status === 'failed'
+                          ? t('Ошибка', 'Failed')
+                          : msg.run_status === 'cancelled'
+                            ? t('Остановлено', 'Cancelled')
+                            : t('Прервано', 'Interrupted')}</small
+                      >
+                    {/if}
+                  </div>
                   {#if at}<time title={at.toLocaleString(t('ru', 'en'))} datetime={at.toISOString()}
                       >{localTime.format(at)}</time
                     >{/if}
-                  {#if msg.partial}<span class="sub">{t('Неполный ответ', 'Partial answer')}</span>{/if}
-                </div>
-                <Answer {t} text={msg.content} />
-              </article>
-            {/if}
-            {#if msg.usage && (!active || msg.run_id !== active.id)}
-              <TokenStats {t} usage={msg.usage} />
-            {/if}
-          {/each}
+                  <button
+                    class="icon"
+                    title={t('В черновик', 'Reuse prompt')}
+                    aria-label={t('В черновик', 'Reuse prompt')}
+                    onclick={() => prompt(msg.content)}><RotateCw /></button
+                  >
+                </article>
+                {#if msg.run_id && active?.id === msg.run_id && active.tool_diagnostics}
+                  <ToolSnapshot {t} report={active.tool_diagnostics} calls={active.calls} live />
+                {:else if msg.tool_diagnostics}
+                  <ToolSnapshot
+                    {t}
+                    report={msg.tool_diagnostics}
+                    calls={calls.byRun.get(msg.run_id ?? '') ?? []}
+                  />
+                {/if}
+              {:else if msg.role === 'tool'}
+                {#if !active || msg.run_id !== active.id}<Tool {t} {...calls.details(msg)} />{/if}
+              {:else if msg.role === 'assistant' && msg.content}
+                <article>
+                  <div class="author">
+                    <img src={logo} alt="" />vortaLLum
+                    {#if msg.profile?.preset}<span class="sub ellipsis" title={msg.profile.preset}
+                        >{modelName(undefined, msg.profile.preset)} · {engineName(msg.profile.engine, t)} · {msg
+                          .profile.context}</span
+                      >{/if}
+                    {#if at}<time title={at.toLocaleString(t('ru', 'en'))} datetime={at.toISOString()}
+                        >{localTime.format(at)}</time
+                      >{/if}
+                    {#if msg.partial}<span class="sub">{t('Неполный ответ', 'Partial answer')}</span>{/if}
+                  </div>
+                  <Answer {t} text={msg.content} />
+                </article>
+              {/if}
+              {#if msg.usage && (!active || msg.run_id !== active.id)}
+                <TokenStats {t} usage={msg.usage} />
+              {/if}
+            {/snippet}
+          </Transcript>
           {#if active}
             <article>
               <div class="author">
@@ -542,7 +531,7 @@
           onkeydown={key}
         ></textarea>
         <div class="row toolbar">
-          <Attachments {t} {busy} {files} id={chat.id} bind:attaching {attached} />
+          <Attachments {t} busy={busy || !visible} {files} id={chat.id} bind:attaching {attached} />
           <div class="segment" role="group" aria-label={t('Режим', 'Mode')}>
             <button
               disabled={busy}
@@ -635,6 +624,12 @@
     width: 100%;
     min-height: 64px;
   }
+  .chat.parked {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
   .chat,
   section,
   aside {
@@ -719,6 +714,7 @@
     min-height: 0;
     overflow: auto;
     scrollbar-gutter: stable;
+    overflow-anchor: none;
   }
   .thread,
   .composer-wrap {

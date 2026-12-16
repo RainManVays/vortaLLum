@@ -284,7 +284,7 @@ fn version_one_snapshot_precedes_schema_upgrade_and_preserves_chat() {
     let before = Connection::open(&snapshot).unwrap();
     assert_eq!(
         before
-            .query_row("PRAGMA user_version", [], |row| row.get::<_, usize>(0))
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
         1
     );
@@ -332,4 +332,43 @@ fn corrupted_payload_rolls_back_the_turn_before_generation() {
     let chat = db.read_chat("a").unwrap();
     assert_eq!(chat["draft"], "do not clear");
     assert_eq!(chat["messages"], json!([]));
+}
+
+#[test]
+fn corrupt_or_foreign_snapshots_are_never_exported() {
+    let (dir, db) = setup();
+    let files = db
+        .stage_attachments("a", vec![text("first.txt", "source")])
+        .unwrap();
+    let foreign = db
+        .stage_attachments("b", vec![text("private.txt", "secret")])
+        .unwrap();
+    send(&db, request("run", json!([files[0]["id"]]))).unwrap();
+    let conn = Connection::open(dir.path().join("test.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE attachments SET content=?1 WHERE chat_id='a'",
+        [b"changed".as_slice()],
+    )
+    .unwrap();
+    assert_eq!(
+        db.export_chat("a", "json").unwrap_err(),
+        "attachment_changed"
+    );
+    conn.execute(
+        "UPDATE message_attachments SET attachment_id=?1",
+        [foreign[0]["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    assert_eq!(
+        db.export_chat("a", "json").unwrap_err(),
+        "invalid_attachment"
+    );
+    assert_eq!(
+        db.export_chat("a", "markdown").unwrap_err(),
+        "invalid_attachment"
+    );
+    assert!(db.read_chat("a").unwrap()["messages"][0]["attachments"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }

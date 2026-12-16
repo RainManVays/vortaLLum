@@ -234,3 +234,28 @@ fn json_roundtrip_checks_attached_bytes_and_markdown_keeps_text_inert() {
         .to_string()
         .contains("attachment_checksum"));
 }
+
+#[test]
+fn rejects_active_tool_states_and_dense_json_before_import() {
+    let store = db();
+    for state in ["executing", "pending", "active"] {
+        let mut source = transcript();
+        source["chat"]["turns"][0]["messages"][2]["status"] = json!(state);
+        let report = store
+            .import_history(&source.to_string(), &json!({}), true)
+            .unwrap();
+        assert_eq!(report["skipped"], 1);
+    }
+    let dense = format!("[{}0]", "0,".repeat(530000));
+    assert_eq!(
+        store.import_history(&dense, &json!({}), true).unwrap_err(),
+        "history_too_large"
+    );
+    assert_eq!(store.list_chats("").unwrap(), json!([]));
+    let mut quoted = transcript();
+    quoted["chat"]["turns"][0]["messages"][0]["content"] = json!(",[{".repeat(180000));
+    let report = store
+        .import_history(&quoted.to_string(), &json!({}), true)
+        .unwrap();
+    assert_eq!(report["imported"], 1);
+}

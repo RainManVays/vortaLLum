@@ -11,7 +11,7 @@ export function engineName(id: string, t: T) {
 export function modeName(id: string, t: T) {
   return id === 'cpu' ? 'CPU' : id === 'hybrid' ? t('Гибрид', 'Hybrid') : t('Авто', 'Auto')
 }
-export function memory(mib: number | undefined, t: T) {
+export function memory(mib: number | null | undefined, t: T) {
   if (mib == null) return '—'
   return mib < 1024
     ? Math.round(mib) + ' ' + t('МиБ', 'MiB')
@@ -126,6 +126,26 @@ export function errorHint(message: string, t: T) {
       'Context full. Reduce attachments, increase context or start a new chat.',
     ),
     busy: t('Дождитесь завершения активной задачи.', 'Wait for the active task to finish.'),
+    reasoning_limit: t(
+      'Модель израсходовала все токены ответа на рассуждения. Увеличьте лимит ответа (max_tokens) и повторите запрос.',
+      'The model used all reply tokens for reasoning. Increase the reply limit (max_tokens) and retry.',
+    ),
+    empty_reply: t(
+      'Модель вернула пустой ответ. Переформулируйте запрос или проверьте настройки модели.',
+      'The model returned an empty reply. Rephrase your request or check the model settings.',
+    ),
+    worker_unavailable: t(
+      'Операционная система не смогла создать рабочий поток. Освободите ресурсы и повторите попытку.',
+      'The operating system could not create a worker thread. Free up system resources and retry.',
+    ),
+    streaming_declined: t(
+      'BigMoeOnEdge отклонил подгрузку экспертов. Проверьте доступную память и выберите режим «Авто» или другую модель.',
+      'BigMoeOnEdge declined expert streaming. Check available memory and select Auto or another model.',
+    ),
+    streaming_unconfirmed: t(
+      'BigMoeOnEdge не подтвердил подгрузку экспертов. Проверьте версию сервера и режим в диагностике.',
+      'BigMoeOnEdge did not confirm expert streaming. Check the server version and mode in Diagnostics.',
+    ),
     malformed_stream: t(
       'Движок вернул некорректный ответ. Проверьте шаблон и модель.',
       'Malformed engine response. Check the model and template.',

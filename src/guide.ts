@@ -101,6 +101,13 @@ export function manual(t: T) {
     'BigMoeOnEdge в гибриде принимает 0–1000 слоёв на GPU, пустое поле означает 1. В «Авто» число слоёв и поток экспертов определяет планировщик. Кэш экспертов в RAM — 0–131072 МиБ. В гибриде кэш GPU ограничен целью за вычетом резерва. Кэш на GPU отключает Overlap I/O. Проверьте фактический режим после загрузки.',
     'BigMoeOnEdge Hybrid accepts 0–1000 GPU layers. Blank means 1. In Auto the planner chooses layers and expert streaming. RAM expert cache is 0–131072 MiB. Hybrid GPU cache is limited to target less reserve. GPU caching disables Overlap I/O. Check actual mode after loading.',
   )
+  add(
+    'metrics',
+    t('Диагностика', 'Diagnostics'),
+    'BigMoeOnEdge SSE streaming_declined streaming_unconfirmed эксперты чтение cache_hit_pct read_mib подгрузка',
+    'Подгрузка экспертов означает чтение весов по мере необходимости. SSE передаёт части ответа в чат при любом режиме загрузки. В диагностике показаны фактический режим и доступные данные плана «Авто». Раскройте статистику ответа для объёма чтения и доли попаданий в кэш экспертов по каждому вызову. Кэш токенов входа учитывается отдельно.',
+    'Expert streaming loads weights on demand. SSE delivers reply chunks regardless of the loading mode. Diagnostics shows the actual mode and available Auto plan details. Expand reply statistics to see read volumes and expert cache hits per call. Cached input tokens are tracked separately.',
+  )
   const agent = t('Агент и доступ', 'Agent & access')
   add(
     'agent',

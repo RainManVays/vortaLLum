@@ -5,7 +5,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{path::Path, sync::atomic::AtomicBool};
 
-fn bmoe_devices(file: &Path, gpu: Option<&str>) -> Result<bool> {
+fn bmoe_devices(file: &Path, gpu: Option<&str>) -> Result<(bool, bool)> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     // The isolated, empty scan directory is mandatory for a capability probe.
     let p = json!({"server":file,"engine":"bigmoe","model":dir.path().join("unused"),"models_root":dir.path()});
@@ -26,14 +26,17 @@ fn bmoe_devices(file: &Path, gpu: Option<&str>) -> Result<bool> {
     }
     let params = api.json("GET /api/params", Value::Null, &cancel)?;
     let items = params.as_array().ok_or("probe_failed")?;
-    if !items.iter().any(|row| row["key"] == "threads") {
-        return Err("probe_failed".into());
+    for required in ["model", "threads", "ctx-size", "gpu-layers", "moe-stream"] {
+        if !items.iter().any(|row| row["key"] == required) {
+            return Err(format!("unsupported_capability: {required}"));
+        }
     }
-    Ok(items
+    let cuda = items
         .iter()
         .filter(|row| row["key"] == "devices" || row["key"] == "prefill-device")
         .flat_map(|row| row["choices"].as_array().into_iter().flatten())
-        .any(|choice| choice["value"] == "CUDA0"))
+        .any(|choice| choice["value"] == "CUDA0");
+    Ok((cuda, info["planner_available"] == true))
 }
 
 pub fn probe_server(engine: &str, path: &Path, devices: &[Value]) -> Result<Value> {
@@ -87,6 +90,7 @@ pub fn probe_server(engine: &str, path: &Path, devices: &[Value]) -> Result<Valu
         false
     };
     let mut compatible = Vec::new();
+    let mut auto = !patched;
     for gpu in devices.iter().filter(|g| g["cuda"] == true) {
         let Some(id) = gpu["id"].as_str().filter(|id| crate::devices::valid_id(id)) else {
             continue;
@@ -95,12 +99,16 @@ pub fn probe_server(engine: &str, path: &Path, devices: &[Value]) -> Result<Valu
             process::capture(path, &["--list-devices"], Some(id), 8)
                 .is_ok_and(|s| s.lines().any(|l| l.trim().starts_with("CUDA0:")))
         } else {
-            bmoe_devices(path, Some(id)).unwrap_or(false)
+            let (cuda, planner) = bmoe_devices(path, Some(id)).unwrap_or_default();
+            if cuda {
+                auto &= planner;
+            }
+            cuda
         };
         if available {
             compatible.push(id);
         }
     }
     Ok(json!({"version":version,"cpu":true,"gpu_ids":compatible,
-        "hybrid":!compatible.is_empty() && (!native||patched),"auto":!compatible.is_empty() && !patched}))
+        "hybrid":!compatible.is_empty() && (!native||patched),"auto":!compatible.is_empty() && auto}))
 }

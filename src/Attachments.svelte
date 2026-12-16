@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { listen } from '@tauri-apps/api/event'
+  import { onDrag } from './drag'
   import {
     Paperclip,
     Files,
@@ -200,25 +200,14 @@
     if (show()) inspect(list)
   }
   onMount(() => {
-    const cleanups: (() => void)[] = []
-    function subscribe(name: string, fn: (paths: string[]) => void) {
-      listen<{ paths?: string[] }>(name, (e) => {
-        if (live) fn(e.payload?.paths ?? [])
-      })
-        .then((stop) => {
-          if (live) cleanups.push(stop)
-          else stop()
-        })
-        .catch(() => {
-          /* The picker remains available when the platform lacks drag and drop. */
-        })
-    }
-    subscribe('tauri://drag-enter', () => (drag = canOpen()))
-    subscribe('tauri://drag-leave', () => (drag = false))
-    subscribe('tauri://drag-drop', (list) => {
-      drag = false
-      if (list.length && show()) inspect(list)
-    })
+    const cleanups = [
+      onDrag('drag-enter', () => (drag = canOpen())),
+      onDrag('drag-leave', () => (drag = false)),
+      onDrag('drag-drop', (list) => {
+        drag = false
+        if (list.length && show()) inspect(list)
+      }),
+    ]
     return () => {
       live = false
       revision++
