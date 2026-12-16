@@ -1,0 +1,431 @@
+{
+  "version": 1,
+  "locale": "en",
+  "entries": {
+    "temperature": {
+      "label": "Temperature",
+      "impact": "next",
+      "summary": "Controls how much the next token can vary.",
+      "effect": "Lower values tend to make replies more predictable. Zero requests greedy decoding when supported.",
+      "bigmoe_key": "temp"
+    },
+    "top_p": {
+      "label": "Top P",
+      "impact": "next",
+      "summary": "Keeps likely tokens until their combined probability reaches this threshold.",
+      "effect": "A lower threshold narrows the selection. A value of 1 leaves this filter open.",
+      "bigmoe_key": "top-p"
+    },
+    "top_k": {
+      "label": "Top K",
+      "impact": "next",
+      "summary": "Limits the choice to the K most likely tokens.",
+      "effect": "Smaller values narrow the choice. Check the engine's special value for disabling this filter.",
+      "bigmoe_key": "top-k"
+    },
+    "min_p": {
+      "label": "Minimum relative probability",
+      "impact": "next",
+      "summary": "Drops options with very low probability relative to the most likely token.",
+      "effect": "Raising the threshold removes more rare options. Zero disables the filter.",
+      "bigmoe_key": "min-p"
+    },
+    "repeat_penalty": {
+      "label": "Repetition penalty",
+      "impact": "next",
+      "summary": "Changes the probability of tokens that appeared earlier.",
+      "effect": "1 is neutral. A strong penalty can distort repeated names and code.",
+      "bigmoe_key": "repeat-penalty"
+    },
+    "presence_penalty": {
+      "label": "Presence penalty",
+      "impact": "next",
+      "summary": "Takes into account whether a token has already appeared.",
+      "effect": "A positive penalty encourages new words. For verbatim text, try zero.",
+      "bigmoe_key": "presence-penalty"
+    },
+    "frequency_penalty": {
+      "label": "Frequency penalty",
+      "impact": "next",
+      "summary": "Takes into account how often each token has appeared.",
+      "effect": "Increasing it discourages frequent words and can interfere with repeated code identifiers.",
+      "bigmoe_key": "frequency-penalty"
+    },
+    "seed": {
+      "label": "Random seed",
+      "impact": "next",
+      "summary": "Sets the starting point for random sampling.",
+      "effect": "Use the same seed for comparisons on a fixed setup. Results can vary across hardware and builds.",
+      "bigmoe_key": "seed"
+    },
+    "max_tokens": {
+      "label": "Maximum reply",
+      "impact": "next",
+      "summary": "Limits the number of new tokens in a reply.",
+      "effect": "Leaving more space for the reply reduces the space for input. A reply cut short can be continued.",
+      "bigmoe_key": "n-predict"
+    },
+    "context": {
+      "label": "Context window",
+      "impact": "reload",
+      "summary": "Sets how many tokens the model can work with at once.",
+      "effect": "Instructions, tools, history, attachments and the reply share this space. Larger windows can use more RAM and VRAM.",
+      "bigmoe_key": "ctx-size"
+    },
+    "reasoning": {
+      "label": "Reasoning",
+      "impact": "engine",
+      "summary": "Selects the reasoning mode supported by the model template.",
+      "effect": "Extra tokens can increase latency. Fixed presets may require a profile change."
+    },
+    "system_prompt": {
+      "label": "System instructions",
+      "impact": "next",
+      "summary": "Sets the task and response rules for this chat.",
+      "effect": "Long instructions take up context space. Tool permissions are managed separately."
+    },
+    "locale": {
+      "label": "Interface language",
+      "impact": "live",
+      "summary": "Chooses the language of menus and help.",
+      "effect": "Choose English, Russian or the system language. Reply language has a separate setting."
+    },
+    "reply_language": {
+      "label": "Reply language",
+      "impact": "next",
+      "summary": "Tells the model which language to use for its next reply.",
+      "effect": "Automatic mode follows the most recent user message."
+    },
+    "send_key": {
+      "label": "Send shortcut",
+      "impact": "live",
+      "summary": "Chooses the shortcut that sends a message.",
+      "effect": "With Ctrl+Enter selected, Enter inserts a line break."
+    },
+    "preset": {
+      "label": "Model preset",
+      "impact": "engine",
+      "summary": "Selects weights, template and generation options for the next request.",
+      "effect": "Several presets can share weights. Check image support when switching."
+    },
+    "root": {
+      "label": "Models folder",
+      "impact": "rescan",
+      "summary": "Points to the folder containing model files, shards and projectors.",
+      "effect": "Changing this path triggers a scan. Existing chats remain available."
+    },
+    "recursive": {
+      "label": "Include subfolders",
+      "impact": "rescan",
+      "summary": "Finds models grouped in folders by quantization.",
+      "effect": "Deep scans can take longer on a slow drive."
+    },
+    "projector": {
+      "label": "Image projector",
+      "impact": "reload",
+      "summary": "Converts images into input for a compatible model.",
+      "effect": "The projector must match the weights. Its placement affects memory use."
+    },
+    "template": {
+      "label": "Chat template",
+      "impact": "reload",
+      "summary": "Formats messages and tool schemas for a particular model.",
+      "effect": "An incompatible template can cause empty replies or missed tool calls."
+    },
+    "engine": {
+      "label": "Engine",
+      "impact": "restart",
+      "summary": "Selects the process that loads the model and produces replies.",
+      "effect": "The native router uses presets. BigMoeOnEdge can stream experts as needed."
+    },
+    "mode": {
+      "label": "Placement mode",
+      "impact": "engine",
+      "summary": "Chooses how to distribute weights and computation between the CPU and GPU.",
+      "effect": "Hybrid aims for a memory target. Automatic placement can use more memory."
+    },
+    "device": {
+      "label": "Device",
+      "impact": "reload",
+      "summary": "Selects the GPU for the model.",
+      "effect": "Check free memory on the selected card. Changing the device requires a new plan."
+    },
+    "threads": {
+      "label": "CPU threads",
+      "impact": "engine",
+      "summary": "Sets the number of CPU threads used for generation.",
+      "effect": "More threads can slow other apps. Start with a value close to the physical core count.",
+      "bigmoe_key": "threads"
+    },
+    "vram_target_mib": {
+      "label": "VRAM target",
+      "impact": "reload",
+      "summary": "Sets a target in MiB for process memory on the GPU, including weights, context and buffers.",
+      "effect": "10 GiB is 10,240 MiB. A smaller target shifts more work to the CPU. Check the measured peak after loading."
+    },
+    "reserve_mib": {
+      "label": "VRAM reserve",
+      "impact": "reload",
+      "summary": "Leaves room for runtime overhead during placement.",
+      "effect": "With a 10,240 MiB target and a 384 MiB reserve, the planned allocation is at most 9,856 MiB."
+    },
+    "gpu_layers": {
+      "label": "GPU layers",
+      "impact": "reload",
+      "summary": "Sets how many layers the engine should try to place on the GPU.",
+      "effect": "More layers may speed up generation and use more VRAM. A manual setting may disable automatic fitting."
+    },
+    "idle_seconds": {
+      "label": "Idle time",
+      "impact": "engine",
+      "summary": "Time in seconds before an idle model can release memory.",
+      "effect": "900 seconds is 15 minutes. The next request can trigger loading. Changing the native timer requires a server restart."
+    },
+    "load": {
+      "label": "Load timing",
+      "impact": "next",
+      "summary": "Chooses when to open model weights.",
+      "effect": "Loading on the first request shortens startup and adds time to the first reply."
+    },
+    "native.preferred_port": {
+      "label": "Native port",
+      "impact": "restart",
+      "summary": "Sets the port of the local model router.",
+      "effect": "Choose a free port if there is a conflict. Other applications keep running."
+    },
+    "native.mmproj_device": {
+      "label": "Projector device",
+      "impact": "reload",
+      "summary": "Selects where to process images.",
+      "effect": "CPU placement leaves more VRAM for the language model. Image processing can take longer."
+    },
+    "runtime_path": {
+      "label": "Server path",
+      "impact": "restart",
+      "summary": "Locates the engine executable.",
+      "effect": "Check the source and version before starting it. Changing the binary invalidates prior compatibility checks."
+    },
+    "bigmoe.auto_plan": {
+      "label": "Automatic planning",
+      "impact": "reload",
+      "summary": "Lets BigMoeOnEdge choose placement at load time.",
+      "effect": "Planning may measure disk and device performance. Review total estimated memory."
+    },
+    "bigmoe.expert_streaming": {
+      "label": "Expert streaming",
+      "impact": "reload",
+      "summary": "Reads the MoE experts needed for the current tokens on demand.",
+      "effect": "It helps when RAM is limited. Frequent cache misses make disk speed important.",
+      "bigmoe_key": "moe-stream"
+    },
+    "bigmoe.ram_expert_mib": {
+      "label": "Expert cache in RAM",
+      "impact": "reload",
+      "summary": "Sets the memory in MiB for experts that may be needed again.",
+      "effect": "A larger cache reduces repeated reads. Leave room for other weights, applications and the operating system.",
+      "bigmoe_key": "cache-mb"
+    },
+    "bigmoe.gpu_expert_mib": {
+      "label": "GPU expert cache",
+      "impact": "reload",
+      "summary": "Reserves part of GPU memory for experts.",
+      "effect": "Weights, model state and buffers also use VRAM. Measure the total process peak after loading.",
+      "bigmoe_key": "device-cache-mb"
+    },
+    "bigmoe.io_threads": {
+      "label": "Read threads",
+      "impact": "reload",
+      "summary": "Sets how many expert reads can be served in parallel.",
+      "effect": "This may reduce latency on fast storage. Watch disk and CPU usage.",
+      "bigmoe_key": "io-threads"
+    },
+    "bigmoe.overlap": {
+      "label": "Overlap reads",
+      "impact": "reload",
+      "summary": "Reads upcoming experts while the current computation runs.",
+      "effect": "Requires engine support and expert streaming. Compare speed and CPU usage with the same prompt.",
+      "bigmoe_key": "overlap"
+    },
+    "agent.workspace": {
+      "label": "Working folder",
+      "impact": "live",
+      "summary": "Sets the initial directory and scope for file permissions.",
+      "effect": "Review grants after changing folders. A shell command can have user permissions outside this folder."
+    },
+    "agent.policy": {
+      "label": "Approvals",
+      "impact": "live",
+      "summary": "Chooses which actions the agent must ask you to approve.",
+      "effect": "Asking every time is helpful with a new model. Grants can be revoked."
+    },
+    "agent.network": {
+      "label": "Network access",
+      "impact": "live",
+      "summary": "Controls searches, web requests and downloads.",
+      "effect": "Review the destination and request before sending data."
+    },
+    "agent.max_rounds": {
+      "label": "Step limit",
+      "impact": "next",
+      "summary": "Caps model requests within one turn.",
+      "effect": "Limits loops. Raise the value for longer tasks."
+    },
+    "agent.tool_timeout_seconds": {
+      "label": "Tool timeout",
+      "impact": "next",
+      "summary": "Maximum duration of one tool invocation in seconds.",
+      "effect": "The client stops the running command when time is up. Changes already made can remain."
+    },
+    "agent.max_result_bytes": {
+      "label": "Tool output",
+      "impact": "next",
+      "summary": "Limits result size in bytes before adding it to the conversation context.",
+      "effect": "Smaller results preserve context. The app displays how much output was omitted."
+    },
+    "history.preserve_reasoning": {
+      "label": "Save reasoning",
+      "impact": "next",
+      "summary": "Saves a separate reasoning field when supplied by the engine.",
+      "effect": "History may take more space and contain additional task information."
+    },
+    "history.diagnostic_content": {
+      "label": "Diagnostic detail",
+      "impact": "live",
+      "summary": "Selects how much information is stored in the log.",
+      "effect": "Basic mode keeps technical metrics only. Review reports before exporting."
+    },
+    "history.retention": {
+      "label": "History retention",
+      "impact": "live",
+      "summary": "Sets how long to keep completed conversations.",
+      "effect": "Review affected chats and attachments before cleanup."
+    },
+    "theme": {
+      "label": "Theme",
+      "impact": "preview",
+      "summary": "Controls the light and dark appearance.",
+      "effect": "System mode follows the operating system. Cancel restores the saved appearance."
+    },
+    "accent": {
+      "label": "Accent color",
+      "impact": "preview",
+      "summary": "Highlights the main action and selected segments.",
+      "effect": "Preview changes across all screens immediately."
+    },
+    "scale": {
+      "label": "Scale",
+      "impact": "preview",
+      "summary": "Adjusts the size of controls and text.",
+      "effect": "Large scales may collapse the sidebar."
+    },
+    "font_size": {
+      "label": "Text size",
+      "impact": "preview",
+      "summary": "Changes the font size for messages.",
+      "effect": "Code and metadata use separate sizes."
+    },
+    "close_action": {
+      "label": "Closing the window",
+      "impact": "live",
+      "summary": "Chooses what happens when you close the app.",
+      "effect": "A normal exit frees model memory and stops the server managed by this instance."
+    },
+    "split.chunk": {
+      "label": "Chunk size",
+      "impact": "next",
+      "summary": "How many document tokens to include in a section.",
+      "effect": "Leave room for instructions, the previous summary and the reply. Smaller sections require more requests."
+    },
+    "split.strategy": {
+      "label": "Processing strategy",
+      "impact": "next",
+      "summary": "Summarize combines results, rolling passes context forward, and map processes each part independently.",
+      "effect": "Start with a summary for meeting notes. Use rolling context for translation."
+    },
+    "bigmoe.gpu_layers": {
+      "label": "GPU layers",
+      "impact": "reload",
+      "summary": "Sets how many layers the engine should try to place on the GPU.",
+      "effect": "More layers may speed up generation and use more VRAM. A manual setting may disable automatic fitting.",
+      "bigmoe_key": "gpu-layers"
+    },
+    "native.bind": {
+      "label": "Native address",
+      "impact": "restart",
+      "summary": "The network address of the model router.",
+      "effect": "Local mode uses 127.0.0.1 for access on this machine."
+    },
+    "bigmoe.bind": {
+      "label": "BigMoeOnEdge address",
+      "impact": "restart",
+      "summary": "The network address of the server.",
+      "effect": "Local mode uses 127.0.0.1. The client keeps the server key private."
+    },
+    "bigmoe.port": {
+      "label": "BigMoeOnEdge port",
+      "impact": "restart",
+      "summary": "Selects the server port.",
+      "effect": "Zero allows automatic assignment. The client reads the actual port after binding."
+    },
+    "max_loaded": {
+      "label": "Loaded models",
+      "impact": "restart",
+      "summary": "How many models can be held in memory at once.",
+      "effect": "The first version supports one. The current model is unloaded before switching."
+    },
+    "max_active_runs": {
+      "label": "Active requests",
+      "impact": "restart",
+      "summary": "Number of turns allowed to run at once.",
+      "effect": "The first version supports one. Messages in other chats stay in draft."
+    },
+    "native.parallel": {
+      "label": "Native slots",
+      "impact": "restart",
+      "summary": "Sets the number of independent requests in the router.",
+      "effect": "A single active chat uses one slot to control context memory."
+    },
+    "agent.tool": {
+      "label": "Tool access",
+      "impact": "live",
+      "summary": "Makes a function available to the model.",
+      "effect": "Disabling a tool revokes pending approvals. Completed changes remain."
+    },
+    "agent.grant": {
+      "label": "Grant duration",
+      "impact": "live",
+      "summary": "Shows the scope of access to the selected resource.",
+      "effect": "One-time approval requires another decision for the next call."
+    },
+    "split.overlap": {
+      "label": "Chunk overlap",
+      "impact": "next",
+      "summary": "Sets how many tokens are repeated at the start of the next section.",
+      "effect": "More overlap helps preserve continuity and increases processing time."
+    },
+    "native.hybrid_runtime": {
+      "label": "Native hybrid runtime",
+      "impact": "restart",
+      "summary": "Locates the engine executable.",
+      "effect": "Check the source and version before starting it. Changing the binary invalidates prior compatibility checks."
+    },
+    "native.auto_runtime": {
+      "label": "Native automatic runtime",
+      "impact": "restart",
+      "summary": "Locates the engine executable.",
+      "effect": "Check the source and version before starting it. Changing the binary invalidates prior compatibility checks."
+    },
+    "native.cpu_runtime": {
+      "label": "Native CPU runtime",
+      "impact": "restart",
+      "summary": "Locates the engine executable.",
+      "effect": "Check the source and version before starting it. Changing the binary invalidates prior compatibility checks."
+    },
+    "bigmoe.runtime": {
+      "label": "BigMoeOnEdge runtime",
+      "impact": "restart",
+      "summary": "Locates the engine executable.",
+      "effect": "Check the source and version before starting it. Changing the binary invalidates prior compatibility checks."
+    }
+  }
+}

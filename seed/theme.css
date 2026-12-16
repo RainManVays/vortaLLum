@@ -1,0 +1,71 @@
+/* vortaLLum · Set data-theme to the resolved color scheme. */
+:root {
+  color-scheme: light;
+  --surface-0: #e6e7e8;
+  --surface-1: #f6f6f5;
+  --surface-2: #ededec;
+  --surface-3: #fbfbfa;
+  --surface-4: #ffffff;
+  --surface-5: #dfe5ea;
+  --surface-hover: #e6e8ea;
+  --border-1: #dcdee0;
+  --border-2: #d2d5d8;
+  --border-3: #c9ccd0;
+  --text-1: #16181a;
+  --text-2: #24262a;
+  --text-3: #525960;
+  --text-off: #6b7177;
+  --accent: #76ddba;
+  --accent-hover: #62cba8;
+  --on-accent: #09241c;
+  --accent-text: #006449;
+  --accent-bg: #dcf5ed;
+  --warn-text: #773733;
+  --warn-bg: #fff0ee;
+  --font-ui: system-ui, sans-serif;
+  --font-code: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  --topbar: 52px;
+  --statusbar: 30px;
+  --sidebar: 290px;
+  --settings-nav: 190px;
+  --settings-label: 150px;
+  --pad: 16px;
+  --pad-block-x: 12px;
+  --pad-block-y: 10px;
+  --gap-inline: 6px;
+  --gap-row: 9px;
+  --gap-group: 16px;
+  --gap-section: 22px;
+  --r-panel: 8px;
+  --r-block: 7px;
+  --r-control: 6px;
+  --r-chip: 4px;
+  --h-control: 30px;
+  --h-button: 32px;
+  --h-entry: 34px;
+  --h-progress: 4px;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #131415;
+  --surface-1: #17181a;
+  --surface-2: #1d1f21;
+  --surface-3: #1a1c1e;
+  --surface-4: #1b1d1f;
+  --surface-5: #2b3236;
+  --surface-hover: #24272a;
+  --border-1: #2c2e31;
+  --border-2: #34373a;
+  --border-3: #3d4145;
+  --text-1: #eef0f1;
+  --text-2: #e2e4e6;
+  --text-3: #a7adb3;
+  --text-off: #858b92;
+  --accent: #78e2bf;
+  --accent-hover: #96efd3;
+  --accent-text: #89e8ca;
+  --accent-bg: #18332b;
+  --warn-text: #f6d5d3;
+  --warn-bg: #291919;
+}
+:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }

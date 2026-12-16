@@ -1,0 +1,43 @@
+# Machine-specific installation and private design notes
+/SPEC.md
+/SHA256SUMS
+/Mint Vortex Mark*.png
+/reference/
+/runtime/
+/sources/
+/vendor/
+/seed/*
+!/seed/help.en.json
+!/seed/help.ru.json
+!/seed/defaults.json
+!/seed/theme.css
+/scripts/check_start.py
+/.local/
+/state/
+/data/
+/logs/
+/work/
+/profile/
+/reports/
+/models/
+*.gguf
+*.safetensors
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.key
+*.pem
+.env
+.env.*
+# Build products
+/target/
+/node_modules/
+/dist/
+/src-tauri/target/
+/src-tauri/gen/
+/.cache/
+__pycache__/
+*.pyc
+.DS_Store

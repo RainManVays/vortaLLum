@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "native": [
+    [
+      "GET /health",
+      200,
+      {
+        "status": "ok"
+      },
+      "idle"
+    ],
+    [
+      "GET /models",
+      200,
+      {
+        "data": [
+          {
+            "id": "qwen3.6",
+            "path": "/fixtures/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+            "status": {
+              "value": "unloaded"
+            }
+          }
+        ]
+      },
+      "idle"
+    ],
+    [
+      "POST /models/load",
+      200,
+      {
+        "success": true
+      },
+      "loading"
+    ],
+    [
+      "GET /models",
+      200,
+      {
+        "data": [
+          {
+            "id": "qwen3.6",
+            "path": "/fixtures/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+            "status": {
+              "value": "loaded"
+            }
+          }
+        ]
+      },
+      "ready"
+    ]
+  ],
+  "bigmoe": [
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "empty",
+        "model": null,
+        "generating": false
+      },
+      "idle"
+    ],
+    [
+      "GET /health",
+      503,
+      {
+        "error": {
+          "message": "no model loaded"
+        }
+      },
+      "idle"
+    ],
+    [
+      "POST /api/session/load",
+      202,
+      {},
+      "loading"
+    ],
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "planning",
+        "model": null,
+        "generating": false
+      },
+      "planning"
+    ],
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "loading",
+        "model": null,
+        "generating": false
+      },
+      "loading"
+    ],
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "ready",
+        "model": {
+          "path": "/fixtures/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+          "name": "Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+          "streaming": true,
+          "n_ctx": 65536,
+          "vision": true
+        },
+        "generating": false
+      },
+      "ready"
+    ]
+  ],
+  "negative": [
+    [
+      "PUT /api/config",
+      200,
+      {
+        "valid": true,
+        "rejected": {
+          "test-key": "unknown"
+        }
+      },
+      "invalid_config"
+    ],
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "ready",
+        "model": {
+          "path": "/other.gguf",
+          "streaming": false
+        }
+      },
+      "wrong_model"
+    ],
+    [
+      "GET /api/info",
+      200,
+      {
+        "state": "error",
+        "error": "load failed",
+        "model": null
+      },
+      "load_failed"
+    ]
+  ],
+  "budget": [
+    {
+      "free_mib": 16384,
+      "target_mib": 10240,
+      "reserve_mib": 384,
+      "plan_mib": 9856
+    },
+    {
+      "free_mib": 8192,
+      "target_mib": 10240,
+      "reserve_mib": 384,
+      "plan_mib": 7808
+    },
+    {
+      "free_mib": 300,
+      "target_mib": 10240,
+      "reserve_mib": 384,
+      "plan_mib": 0
+    }
+  ]
+}

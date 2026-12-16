@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "locale": "system",
+  "theme": "system",
+  "accent": "mint",
+  "engine": "native",
+  "preset": "qwen3.6",
+  "load": "on_request",
+  "idle_seconds": 900,
+  "max_loaded": 1,
+  "max_active_runs": 1,
+  "threads": 8,
+  "mode": "hybrid",
+  "vram_target_mib": 10240,
+  "reserve_mib": 384,
+  "native": {
+    "bind": "127.0.0.1",
+    "preferred_port": 9933,
+    "hybrid_runtime": "native-budget",
+    "cpu_runtime": "native-cpu",
+    "auto_runtime": "native-cuda",
+    "mmproj_device": "none",
+    "parallel": 1
+  },
+  "bigmoe": {
+    "runtime": "bigmoe-cuda",
+    "bind": "127.0.0.1",
+    "port": 0,
+    "auto_plan": false,
+    "expert_streaming": "ask",
+    "ram_expert_mib": null,
+    "gpu_expert_mib": null,
+    "gpu_layers": null,
+    "io_threads": null
+  },
+  "agent": {
+    "policy": "ask_each",
+    "max_rounds": 24,
+    "tool_timeout_seconds": 120,
+    "max_result_bytes": 65536,
+    "network": "ask",
+    "workspace": null
+  },
+  "history": {
+    "preserve_reasoning": false,
+    "diagnostic_content": false
+  }
+}

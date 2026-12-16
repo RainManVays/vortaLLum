@@ -1,0 +1,6 @@
+* text=auto
+*.png binary
+# A blank line dispatches the last server-sent event.
+*.sse text eol=lf whitespace=-blank-at-eof
+*.jsonl text eol=lf
+*.sh text eol=lf
