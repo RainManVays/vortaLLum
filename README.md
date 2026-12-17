@@ -1,655 +1,88 @@
-<p align="center"><img src="assets/logo.png" width="104" alt="vortaLLum"></p>
+<p align="center"><img src="assets/logo.png" width="88" alt=""></p>
 
 # vortaLLum
 
-[English](#english) · [Русский](#russian) · [Кандидат 0.7.0-rc.2](#rc-070) · [T18](#t18) · [Ревью и приёмка](#qa-070) · [Установка](#install) · [Профили и промпты](#profiles) · [Токены](#tokens) · [Вложения](#attachments) · [Обмен диалогами](#transfer) · [Инструменты](#tools) · [Бэклог](#backlog) · [Build / Сборка](#build) · [GitHub Releases](#release-plan) · [Measurements / Замеры](#results) · [MIT](LICENSE)
+A Linux desktop app for chatting with local GGUF models.
+
+Настольное приложение для чата с локальными моделями GGUF на Linux.
+
+[English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2) · [MIT](LICENSE)
 
 <a id="english"></a>
 ## English
 
-**vortaLLum 0.7.0-rc.2 is a Linux desktop app for chatting with local language models (LLMs).** Choose a GGUF model and run it on your computer with llama.cpp or BigMoeOnEdge. In agent mode the model can explore your project and propose file edits for your approval. The MVP runs one local server and one active turn at a time. The desktop window uses Tauri 2, Svelte, TypeScript, Rust and SQLite.
+Chat with a model on your computer, ask questions about text files, or let an agent work in a project folder. Review proposed edits before saving them. Each model can have its own context window, generation settings, system prompt and tools. Expand the statistics under a reply to see input and cached tokens, time to first token and generation speed.
 
-**[Download the Linux x86-64 pre-release](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2)** as a Debian package or a thin AppImage. Both use GTK 3, WebKitGTK 4.1 and Zenity on a glibc 2.39+ system. Install a trusted local model server and GGUF files separately. The packages are unsigned. Download the matching `.sha256` file and verify the package before running it. [Installation](#rc-070) · [Acceptance and limitations](#release-readiness).
+### Get started
 
-### Review the MVP
+1. [Install the DEB or run the AppImage](#install). Both packages contain the client. You also need a compatible [llama.cpp](https://github.com/ggml-org/llama.cpp) or [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) server and at least one GGUF model.
+2. On first launch, check your hardware, select the trusted `llama-server` or `bmoe-server` executable, then choose your models folder. Select a model and confirm the launch settings. CPU mode is a good starting point.
+3. Send a message or attach a text file with **Ctrl+O**. For example, ask the model to list the decisions in a meeting transcript. This version supports text input only.
 
-1. Launch the installed app with `vortallum` or run the AppImage. To build from source, follow the [build steps](#build) and launch `./vortallum.sh`.
-2. On first launch, check hardware, choose a trusted local server executable, scan a folder with at least one complete GGUF and confirm a model and memory plan. The installer ships the client. Supply the server and weights separately. The review workstation has Qwen2.5 1.5B Instruct Q8 and llama.cpp CPU. Auto threads uses the available logical CPUs. Existing profiles keep their saved settings. Start the application with `--setup` after closing it to revisit setup. Send `Reply with a number. 2 + 2 = ?` to load it. Use **Models** to choose a different GGUF, engine or memory profile. The left side of the status bar opens diagnostics. The context counter on the right turns yellow at 75% and red at 90%.
-3. For a repeatable file demonstration, choose **Models → Demo**, apply the selection, leave the project folder empty and switch to **Agent**. Send `Replace 42 with 43 in пример.txt`. Allow the read, review the diff and approve or deny the edit. The temporary example starts at 42 for every turn.
-4. **Selecting a project folder enables real file operations, including in Demo.** Use a disposable folder for review. In real inference mode the model chooses which tools to call. The default policy asks for each action. An optional read policy permits reading and searching within the chosen folder. Every write needs approval. An existing file must be read in the same turn before editing.
-5. Press **Stop** while waiting for permission, switch chats, search history with Ctrl+K and reopen the application. Starting a second copy brings the existing window forward, cancels the current turn and unloads its server. The next request loads the selected profile.
+Use **Models** to choose a model for the current chat. In **Settings**, choose global defaults or override individual fields for a model. Click the context counter to adjust the context window and reply limit.
 
-The native adapter runs a single authenticated [llama.cpp](https://github.com/ggml-org/llama.cpp) process directly. [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) uses a private session. CPU, hybrid and automatic profiles are selectable. A hybrid target is a planning input. Check measured process VRAM after loading. With BigMoeOnEdge hybrid, set GPU layers and expert caches explicitly for predictable placement. The default is one GPU layer. Automatic placement can exceed the hybrid target.
-
-Use **Settings → Appearance** to adjust the chat (12–26 px) and interface (12–20 px) independently. **Cancel** restores the saved appearance. Close help by clicking outside, pressing Esc or using the close button. The logo or Alt+Home returns to your last chat and prompts you to save pending changes. During a response choose **Apply after reply** to defer a settings change. **Settings → About** shows the build, license and changelog.
-
-### Profiles, prompts and timing
-
-Use **Models** to choose or load a preset for this chat. **Settings** lets you edit several presets in one session while keeping your current chat on its selected model. Choose **Global** for defaults or **This model** to edit the selected preset. Each field shows its source. A custom value takes priority over a setting from the local preset, followed by the global default. Reset one field or the whole profile to inherit values again. Each preset has its own engine, memory, sampling, context, prompt and tool settings. Project folder and access policy belong to the chat.
-
-Click **Context** at the bottom of the window to edit the window and maximum response. Expand the statistics below an answer for input tokens, cached and processed counts, time to first token, generation, milliseconds per token and both rates. Multi-call turns include a breakdown. BigMoeOnEdge reports final generation speed at completion. Older history can have counts only.
-
-**Prompts** opens the system prompt and a shared named library. Save settings to commit changes. Apply a copy to a profile or use **Insert prompt** to put text into the composer. The chat and composer expand with the window.
-
-**Settings → Agent & access** lists 15 built-in tools and up to 32 custom Bash or Python tools. Open a turn’s tool list to see what the model received. **Settings → Skills** connects local SKILL.md instructions. **Logs** defaults to INFO, three files of 5 MiB. TRACE includes private conversation content. **Help Me** uses a loaded model and the built-in guide. Ten local tools cover reading, finding and editing files, questions and task lists. Bash, Python, search, HTTPS page retrieval and downloads are opt-in and require approval for every call. Bubblewrap exposes the entire selected project read-only, including hidden files, with network access disabled. Search sends the query to html.duckduckgo.com. Only public HTTPS endpoints on port 443 are accepted. Redirects are blocked. Downloads create new files up to 2 MiB. Web tests used local fixtures. Vision and model comparisons remain pending. The database and its pre-upgrade snapshot include plaintext chat text, file results and diffs.
-
-Read-only tools accept UTF-8 files up to 8 MiB each. Files larger than 64 KiB return an opening excerpt of up to 8 KiB. Pass its `next_offset` as `offset` to continue or request an inclusive line range with `start_line` and `end_line`. The chat shows an excerpt label or the reason for a failed read. Editing requires a complete read in the current turn and a file of at most 64 KiB.
-
-### Attachments and history
-
-Choose the paperclip or Ctrl+O to review files, or drop files or a folder into the chat. Pasting into the editor keeps text editing intact. A folder starts with every item unchecked. Up to 16 files, 16 MiB total, 1 MiB combined UTF-8 text, 8 MiB per image. Images can be staged, but sending is disabled until you remove them. A snapshot of each confirmed file is stored in SQLite. An error keeps the attachments with the draft.
-
-Both servers apply their own chat template and tokenizer before generation. The app preserves the system instruction, current turn and reply budget. Older complete turns can be left out of the request. Expand the token statistics for the window size, free space and omitted turn count. On overflow, adjust the window or edit an excerpt as a starting point for a new conversation.
-
-Use **Import and export** in the sidebar to save a conversation as vortaLLum JSON (version 1) or Markdown. JSON includes attachments and can be imported again. Markdown lists attachment names. Preview the file and confirm the operation. Both formats may contain private messages and tool output. The file size limit is 32 MiB.
+**Privacy and access.** Chats and attachments are stored locally in plain text. TRACE logs include conversation content. In Agent mode, select a project folder and review each permission request. Command tools can read hidden files in that folder. Web tools require approval and send data to external sites.
 
 <a id="russian"></a>
 ## Русский
 
-**vortaLLum 0.7.0-rc.2 — приложение для чата с локальными языковыми моделями на Linux x86-64.** Выберите модель GGUF и запустите её на своём компьютере через llama.cpp или BigMoeOnEdge. В режиме агента модель может изучить проект и предложить правки файлов. Перед записью вы видите изменения и подтверждаете их. Одновременно работают один сервер и один активный запрос.
+Общайтесь с моделью на своём компьютере, задавайте вопросы по текстовым файлам или поручите агенту работу в папке проекта. Перед сохранением правок вы увидите изменения и сможете их отклонить. Для каждой модели можно задать окно контекста, параметры генерации, системный промпт и набор инструментов. Под ответом раскрывается статистика входных и кешированных токенов, времени до первого токена и скорости генерации.
+
+### Первый запуск
+
+1. [Установите DEB или запустите AppImage](#install). В оба пакета входит клиент. Отдельно понадобятся совместимый сервер [llama.cpp](https://github.com/ggml-org/llama.cpp) или [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) и хотя бы одна модель GGUF.
+2. В мастере настройки проверьте оборудование, укажите путь к доверенному исполняемому файлу `llama-server` или `bmoe-server` и папке с моделями. Выберите модель и подтвердите параметры запуска. Для начала подойдёт режим CPU.
+3. Отправьте сообщение или прикрепите текстовый файл через **Ctrl+O**. Например, попросите модель выписать решения из протокола встречи. Текущая версия поддерживает только текстовый ввод.
+
+В разделе **Модели** выберите модель для текущего чата. В **Настройках** задайте общие параметры или измените отдельные поля для конкретной модели. Чтобы изменить окно контекста и лимит ответа, нажмите на счётчик контекста.
+
+**Данные и доступ.** История и вложения хранятся локально в открытом виде. В режиме TRACE в журнал попадает переписка. Для работы агента выберите папку проекта и проверяйте запросы разрешений. Команды могут читать скрытые файлы в этой папке. Веб-инструменты передают данные внешним сайтам с вашего разрешения.
 
 <a id="rc-070"></a>
-### Кандидат 0.7.0-rc.2 для Linux
+<a id="install"></a>
+## Installation / Установка
 
-**[Скачать предварительный выпуск с GitHub](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2)** · 17 декабря 2026 года · Linux x86-64. Целевая система — Linux Mint 22.3. Установка, обновление и откат также проверены в контейнере Ubuntu 24.04. [Статус приёмки](#release-readiness) · [Результаты T18](#t18) · [Установка и откат](#install).
+**[0.7.0-rc.2](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2) · Pre-release / Предварительная версия**
 
-Скачайте один пакет и соответствующий файл SHA-256 в одну папку. Оба пакета поставляются без цифровой подписи. Сервер модели и веса GGUF устанавливаются отдельно.
+Linux x86-64 · glibc 2.39+ · GTK 3 · WebKitGTK 4.1 · Zenity
 
-| Вариант | Пакет | Контрольная сумма |
-|---|---|---|
-| Запуск без установки | [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage) | [AppImage.sha256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256) |
-| Системная установка | [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb) | [DEB.sha256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb.sha256) |
+Download one package and its SHA-256 file to the same folder. Run the corresponding commands there. Both packages are unsigned.
 
-Закройте предыдущий экземпляр. Для запуска AppImage выполните в папке загрузки
+Скачайте один пакет и его файл SHA-256 в одну папку. Выполните в ней команды для выбранного варианта. Оба пакета без цифровой подписи.
 
-```bash
-sha256sum --check vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256
-chmod +x vortaLLum-0.7.0-rc.2-x86_64.AppImage
-./vortaLLum-0.7.0-rc.2-x86_64.AppImage
-```
-
-Если FUSE недоступен, запустите тот же файл с `--appimage-extract-and-run`. Вариант AppImage содержит приложение, интерфейс, ярлык, значки и уведомления о лицензиях. Он использует системные glibc 2.39+, GTK 3, WebKitGTK 4.1 и Zenity. Обе поставки используют один профиль `$XDG_DATA_HOME/vortallum`, по умолчанию `~/.local/share/vortallum`. Перед испытанием с важной историей скопируйте этот каталог при закрытом приложении.
-
-Для установки DEB выполните в папке загрузки
+### [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb.sha256)
 
 ```bash
-sha256sum --check vortallum_0.7.0-rc.2_amd64.deb.sha256
-sudo apt install ./vortallum_0.7.0-rc.2_amd64.deb
+sha256sum --check vortallum_0.7.0-rc.2_amd64.deb.sha256 && sudo apt install ./vortallum_0.7.0-rc.2_amd64.deb
 vortallum
 ```
 
-**Что проверить в интерфейсе**
-
-1. На новом профиле выберите CPU, доверенный `llama-server` и папку с GGUF. Для стенда разработки доступен `runtime/native-cpu/llama-server` в корне проекта. Для второго движка закройте приложение и повторите мастер с аргументом `--setup`. Приложение хранит путь и контрольную сумму проверенного исполняемого файла для каждого движка и режима. После замены бинарника повторите проверку. Сохраните совместимые библиотеки сервера в его каталоге.
-2. Откройте длинный чат, найдите фрагмент, перейдите в другой чат и вернитесь. Позиция чтения запоминается для последних 100 чатов до закрытия приложения. Поиск показывает первое текстовое совпадение. Строки за границами текущего участка истории выгружаются из DOM.
-3. При нехватке памяти проверьте оценку в разделе моделей. Можно перейти к настройке BigMoeOnEdge, уменьшить контекст, выбрать другую модель или повторить замер. Выбор меняет черновик. Для запуска нужно применить профиль. В диагностике видны фактическая подгрузка экспертов и доступный план, в статистике каждого вызова — данные кеша при поддержке сервером.
-4. Откройте «Настройки → О приложении → Диагностический отчёт». Просмотрите JSON и выберите новое имя файла. Включены версии, режим, размеры памяти, лимиты и код последней ошибки за сеанс. Переписка, системные инструкции, содержимое TRACE, имена файлов и идентификаторы диалогов исключены. Отправки по сети нет.
-
-<a id="review-062"></a>
-### Чтение проекта в 0.6.2
-
-**Для владельца MVP.** Запустите `./vortallum.sh`, откройте новый чат и выберите папку проекта. Включите режим агента и инструменты `directory_tree`, `read_file`, `read_multiple_files`. Спросите «изучи содержимое проекта», затем «в чём суть проекта?». При запросе разрешения проверьте пути. Агенту дано указание читать документацию перед выводами о назначении проекта. Если нужный текст уже есть в истории, модель может ответить без повторного вызова.
-
-**Почему раньше возникала ошибка.** В 0.6.1 список файлов показывал README и SPEC, затем чтение завершалось ошибкой. Оба файла превышали лимит 64 КиБ, который клиент применял ко всему файлу. Карточка показывала общее сообщение об ошибке, и модель ошибочно предполагала отсутствие файлов.
-
-**Как работает чтение.** Поддерживаются файлы UTF-8 до 8 МиБ. Для файла больше 64 КиБ агент получает первые 8 КиБ или меньше с учётом границ строк и символов. Карточка «Фрагмент» раскрывает результат по клику. В заголовке указаны размер файла и смещение в байтах для следующего вызова. Для чтения продолжения агент передаёт значение `next_offset` в параметр `offset`. Для выборки по строкам можно попросить «прочитай строки 30–45 файла SPEC.md» (`start_line=30`, `end_line=45`, обе границы включены, нумерация с 1).
-
-**Ограничения.** В одном пакете до 16 путей. Клиент сокращает фрагменты, чтобы итоговый JSON уложился в 64 КиБ. Поиск проверяет до 64 МиБ данных за обход. Правка существующего файла разрешается после полного чтения в текущем ходе и проверки исходного содержимого. Лимит редактирования составляет 64 КиБ. Если файл отсутствует, превышает лимит или имеет неподдерживаемый формат, карточка показывает причину. [Проверка чтения](#checks-062) описана ниже.
-
-<a id="review-061"></a>
-### Проверка инструментов в 0.6.1
-
-**Для владельца MVP.** Запустите `./vortallum.sh` и откройте новый чат. Включите режим агента, выберите пустую рабочую папку и разрешите `run_bash` в профиле модели. Для проверки достаточно одного этого инструмента. Спросите «узнай какой у меня CPU». В карточке вызова проверьте команду и подтвердите чтение `/proc/cpuinfo`. Дождитесь результата и ответа с моделью процессора.
-
-**Что означает статус.** `Tools sent · 15 / 15` показывает, сколько описаний функций клиент отправил серверу. `Model called no tools` означает, что сервер вернул ответ без структурированного вызова. Текст команды, блоки кода и JSON в обычном сообщении остаются в чате. Каждый вызов Bash требует подтверждения.
-
-**Что изменилось.** Агент получает инструкции с учётом доступных в этом ходу функций. В Linux модель CPU можно прочитать командой `grep -m1 'model name' /proc/cpuinfo`. Утилите `lscpu` нужен недоступный в песочнице каталог `/sys`. Для файла `qwen2.5-coder-14b-instruct-q6_k.gguf` клиент при запуске llama.cpp подключает встроенный шаблон с тегами `<function_call>`. С исходным шаблоном модель иногда выводила JSON прямо в чат. Явно заданный шаблон сохраняет приоритет.
-
-**Проверка на Linux Mint.** В отдельных временных профилях Qwen2.5 3B Instruct Q8 и Qwen2.5 Coder 14B Instruct Q6_K получили по 15 функций при окне 32 768 токенов. При температуре 0 и при штатной температуре 0,7 с seed 42 обе модели запросили `run_bash`, получили результат после подтверждения и назвали AMD Ryzen 7 5700X. На 3B прошёл также повтор «сам сделай у тебя есть тулы» после имитации отказа с советом запустить `lscpu` (температура 0,7, seed 42). Тест проверил сохранённый результат вызова и номер модели в финальном ответе. Отдельно Qwen2.5 1.5B Q8 вызвала `nproc` и получила 16. Выбор функции остаётся за моделью и зависит от истории и параметров генерации.
-
-<a id="review-06"></a>
-### Просмотр 0.6.0
-
-**Для владельца MVP.** Запустите `./vortallum.sh` из каталога проекта. Проверить версию можно в **Настройки → О приложении** или командой `./vortallum.sh --version`. Обновление сохраняет историю, ручные значения потоков и индивидуальные профили. Чтобы пройти мастер повторно, закройте приложение и выполните `./vortallum.sh --setup`. Для установленной версии используйте `vortallum --setup`.
-
-1. **Агент и доступ.** Откройте карточку инструмента, проверьте его права и причины недоступности. Добавьте собственную команду и выберите, каким моделям она доступна. Подключите папку в **Скиллах**.
-2. **Движок и память.** Проверьте CPU, RAM, GPU и оценку расхода памяти. На стенде режим «Авто» выбирает 16 логических процессоров. При сбое кнопка **Вернуть рабочий профиль** показывает параметры последней удачной загрузки текущего сеанса. Проверьте их и нажмите **Загрузить**.
-3. **Журналы и Help Me.** Откройте справочник кнопкой с книгой. После загрузки модели задайте вопрос в **Help Me**. Для диагностики конкретного хода можно включить TRACE с отдельным подтверждением.
-4. **Первый запуск.** При чистом профиле проверьте оборудование, исполняемый файл движка, каталог весов и параметры модели. На каждом шаге нажмите **Проверить** и дождитесь **✓ OK**. Мастер сохраняет промежуточный результат. После изменения пути к серверу или его обновления повторите проверку сборки. При запуске сервер сверяется по SHA-256.
-5. **Поставка.** [Пакет, обновление и откат](#install) и [результаты проверок](#results) приведены ниже.
-
-![Последний шаг мастера в WebKitGTK. Для Qwen2.5 1.5B выбрано 16 потоков CPU и окно 8192](assets/setup-ru.png)
-
-<a id="review-02"></a>
-### Что изменилось в 0.2.0
-
-Если открыта предыдущая сборка, дождитесь завершения ответа, сохраните правки и закройте окно. Запустите `./vortallum.sh`. Версию можно проверить в **Настройки → О приложении**. Там же доступны дата сборки, идентификатор коммита, кнопка «Копировать сведения», журнал изменений и лицензия. Пометка `-dirty` у коммита означает, что при сборке в рабочем каталоге были незакоммиченные файлы или изменения.
-
-- **Внешний вид.** В настройках отдельно задайте шрифт сообщений и поля ввода (12–26 пикселей) и шрифт остального интерфейса (12–20 пикселей). Рядом с каждым ползунком есть сброс. Исходные значения — 15 и 14 пикселей соответственно. Тема и размеры меняются сразу. «Отмена» восстанавливает сохранённый вид.
-- **Справка.** Нажмите «?» или F1 у поля. Закройте справку щелчком за её пределами, клавишей Esc или крестиком.
-- **Возврат к диалогу.** Нажмите логотип vortaLLum в левом верхнем углу или Alt+Home. При наличии правок выберите «Сохранить», «Отбросить изменения» или «Остаться». Ошибка сохранения оставляет форму открытой.
-- **Контекст.** В правом нижнем углу видно, сколько токенов занято и сколько вмещает окно. При заполнении от 75 % цифры жёлтые, от 90 % — красные. Нажмите на счётчик для изменения размера окна.
-- **Применение настроек.** Внизу формы показаны последствия изменений. Раскройте строку с отметкой «+», чтобы увидеть остальные группы. Обычное сохранение параметров загрузки освобождает затронутую модель. Она загрузится с новыми параметрами при следующем запросе или по кнопке «Загрузить».
-- **Во время ответа.** В том же чате выберите «Применить после ответа». Текущий ход завершится с прежними настройками. При изменении размера окна или размещения уже загруженной модели приложение один раз перезагрузит её перед сохранением. Оформление и параметры генерации сами по себе перезагрузки не требуют. При остановке ответа или ошибке прежний профиль сохраняется. Кнопка «Вернуть черновик» открывает правки для исправления. После сбоя загрузки может потребоваться заново загрузить прежнюю модель.
-
-![Два независимых размера текста и предпросмотр в настройках](assets/appearance-ru.png)
-
-### Что посмотреть за пять минут
-
-1. В каталоге проекта запустите `./vortallum.sh` или откройте `vortaLLum.desktop`. На подготовленной машине сборка уже есть. Язык берётся из системы. Переключатель находится в **Settings → Appearance → Русский**.
-2. Для проверки выберите Qwen2.5 1.5B Instruct Q8, llama.cpp, CPU и контекст 8192. На подготовленной машине пути к серверу и каталогу уже предложены. Мастер проверяет комплект и рассчитывает бюджет памяти без загрузки весов. Отправьте `Сколько будет 2 + 2? Ответь цифрой.` Веса загрузятся при отправке. Щелчок по левой части строки состояния открывает диагностику с версией сервера, PID и памятью процесса.
-3. Для воспроизводимой демонстрации выберите **Модели → Демо**, примените выбор, оставьте папку проекта пустой и включите **Агент**. Отправьте `Замени 42 на 43 в пример.txt`. Разрешите чтение, посмотрите изменения и подтвердите либо отклоните запись. Каждый ход начинается со свежего временного файла с числом 42.
-4. При следующем запросе нажмите **Остановить** во время ожидания разрешения. Создайте диалог через Ctrl+N, затем найдите прежний через Ctrl+K. Закройте окно и откройте его снова. Повторный запуск при открытом окне выводит его вперёд, прерывает активный ход и выгружает собственный сервер.
-5. Для проверки реального агента выберите llama.cpp или BigMoeOnEdge и укажите отдельную тестовую папку с копией файла. **С выбранной папкой запись меняет файлы на диске, в том числе в деморежиме.** Сначала агент должен прочитать существующий файл в текущем ходе. Каждая запись требует подтверждения. Режим «Чтение в папке» разрешает чтение и поиск в пределах выбранного каталога.
-
-![Пример согласования правки в первой версии MVP. Агент прочитал пример.txt и ждёт разрешения изменить 42 на 43](assets/approval-ru.png)
-
-<a id="profiles"></a>
-### Настройки моделей и промпты
-
-В **Моделях** выберите пресет для чата или сразу загрузите его. В **Настройках** (Ctrl+,) можно за один раз изменить несколько профилей. Кнопка **Сохранить** запишет изменения и сохранит выбор модели в текущем чате. В списке моделей видны размер окна и отметка «Свой профиль».
-
-В локальном каталоге 15 комплектов GGUF и 16 пресетов. Для Qwen3.6 предусмотрены два отдельных профиля с разными режимами размышления. У каждого пресета свои движок, размещение, память, размер окна, генерация, системная инструкция и набор инструментов. Папка проекта, режим чата или агента и разрешения привязаны к диалогу. Язык, тема, размеры шрифтов, папка моделей и таймер простоя действуют на всё приложение.
-
-| Источник | Как применяется |
-|---|---|
-| **Общее** | Базовое значение для всех профилей. Выберите «Общие», чтобы его изменить. |
-| **Из конфига** | Значение из локального пресета в `seed/catalog.json` имеет приоритет над общим. В подготовленном каталоге указаны размеры окна для всех 16 пресетов, параметры сэмплирования для трёх и явный режим размышления для двух. Для дополнительных GGUF действуют общие значения и свои правки. |
-| **Своё значение** | Выберите «Для модели» и нужный пресет. Правка поля действует во всех диалогах с этим пресетом. «Сбросить» возвращает значение из конфига или общее. «Сбросить профиль» снимает все индивидуальные правки выбранного пресета. |
-
-В **Контекст и ответ** доступны температура, режим размышления, Top P, Top K, Min P, штрафы за присутствие и повтор, seed. Пустое необязательное поле оставляет выбор движку. Ноль передаётся явно. Для смены размера контекста потребуется загрузка модели с новыми параметрами.
-
-![Размер окна в профиле Qwen2.5. Выбрано 8192, в конфиге 32768, для входа осталось 7168](assets/profiles-ru.png)
-
-Откройте **Промпты** из чата. Введите системную инструкцию, укажите имя и нажмите **Сохранить в библиотеку**, затем **Сохранить**. Для редактирования выберите запись, нажмите **Применить**, измените текст или имя и нажмите **Обновить**. В профиль копируется текст. Обновление или удаление записи сохраняет ранее применённые копии в других профилях. В поле сообщения **Вставить промпт** добавляет шаблон в черновик.
-
-При первом обновлении приложение создаёт рядом с историей снимок `history.before-profiles.sqlite`. Для каждого пресета переносятся изменённые параметры последнего использовавшего его диалога и прежний размер окна. Старые системные инструкции попадают в библиотеку для ручного выбора.
-
-<a id="tokens"></a>
-### Контекст и статистика токенов
-
-Нажмите **Контекст** справа в нижней строке состояния. Задайте число токенов вручную или выберите размер 4K–128K. Диапазон ручного ввода от 512 до 262 144 с учётом известного предела обучения. Задайте максимальный ответ. Например, при окне 8192 и ответе до 1024 токенов для истории, инструкций, описаний инструментов, их результатов и запроса остаётся 7168. Фактический размер окна сообщает загруженный сервер. Числитель показывает сумму входных и выходных токенов последнего вызова для текущей модели и окна. В пустом чате это ноль. Если измерения нет, показан прочерк. Для окна 8192 жёлтый цвет появляется с 6144 токенов, красный с 7373. Размер нового черновика туда не входит.
-
-Лента и поле ввода растягиваются вместе с окном. Под ответом раскройте строку **Вход · Кэш · Обработка · Генерация**. Сервер считает полный вход с историей и инструкциями. Кэш входит в это число. Скорость обработки относится к заново вычисленным токенам. Например, при входе 54 и кэше 40 сервер обработал 14 новых токенов. Для генерации показаны выходные токены и скорость декодирования. В таблице также есть время этапов, миллисекунды на токен и ожидание первого токена с момента запроса к серверу.
-
-В ходе с инструментами каждый вызов показан отдельно. Итог суммирует запросы, включая повторную отправку истории, и взвешивает скорости по времени этапов. Нижняя строка показывает последний вызов. llama.cpp передаёт промежуточные значения, BigMoeOnEdge сообщает точную скорость генерации по завершении. Прочерк означает отсутствие измерения. У старых ответов доступны только ранее сохранённые данные.
-
-![Окно Tauri шириной 2126 пикселей с ответом Qwen2.5 1.5B на CPU и раскрытой статистикой](assets/tokens-ru.png)
-
-### Что происходит при заполнении окна
-
-Перед каждым обращением к модели клиент передаёт выбранному серверу сообщения и доступные схемы инструментов через локальный `/apply-template`, затем считает токены готового текста через `/tokenize`. Для расчёта используется размер окна, который сообщил загруженный сервер. Если размер недоступен, клиент использует заданное значение.
-
-Клиент резервирует место для ответа, оставляет системную инструкцию и весь текущий ход. Затем он помещает в запрос столько последних завершённых ходов, сколько входит в окно. Каждый вызов инструмента остаётся вместе со всеми его результатами. Пропущенные ходы остаются в SQLite. Их число видно в строке статистики. Раскройте её, чтобы увидеть долю окна на входе, резерв ответа и остаток сверх резерва.
-
-При ошибке `context_full` уменьшите вложения или нажмите **Изменить окно**. Действие **Продолжить с резюме** открывает редактируемый текст из названия диалога и начала предыдущего ответа. После проверки он попадёт в черновик нового диалога. Отправка выполняется отдельно. Исходная история и вложения остаются в прежнем диалоге.
-
-<a id="attachments"></a>
-### Вложения
-
-1. Нажмите скрепку у поля сообщения или Ctrl+O. Можно перетащить файлы и папку в чат, ввести абсолютные пути по одному в строке или вставить список `file://` вне редактора. Внутри редактора Ctrl+V вставляет обычный текст.
-2. Проверьте имена и размеры. Для папки отметьте нужные строки вручную. В списке можно искать по пути и оставить только выбранные позиции. Раскройте «Пропущено», чтобы увидеть причины. Сканирование ограничено 500 файлами, 5000 записями дерева и глубиной 24. Приложение пропускает символические ссылки, скрытые пути, известные имена секретов, повторы и неподдерживаемые форматы. Проверяйте содержимое выбранных документов перед отправкой.
-3. Нажмите **Прикрепить** и добавьте текст сообщения. В SQLite попадёт копия файла на момент подтверждения. При подмене между предпросмотром и подтверждением повторите выбор. Дальнейшие правки оригинала сохраняют прежнюю копию в чате. Крестик рядом с именем снимает вложение с черновика.
-4. После успешного ответа вложения остаются у исходного сообщения. При ошибке, прерывании или отмене они сохраняются в черновике. Если вы уже набрали следующий текст, он сохраняется.
-
-| Ограничение | Значение |
-|---|---|
-| Файлы в одном сообщении | До 16 файлов и 16 МиБ суммарно |
-| Текст и код | UTF-8, до 1 МиБ суммарно. Дополнительно действует размер окна модели |
-| PNG, JPEG, GIF, WebP | До 8 МиБ каждый. Доступны прикрепление и удаление. Отправка с изображением заблокирована до проверки поддержки Vision |
-
-![Выбор отдельных файлов из папки и пропуски в предпросмотре на тестовых данных](assets/folder-ru.png)
-
-![Ответ Qwen2.5 1.5B в Tauri на вопрос по текстовому файлу и расчёт окна](assets/attachment-ru.png)
-
-<a id="transfer"></a>
-### Импорт и экспорт диалогов vortaLLum
-
-Откройте **Импорт и экспорт** внизу панели истории. Если панель скрыта, нажмите Ctrl+K. Путь можно выбрать в системном диалоге, ввести или перетащить файл. Предельный размер файла истории составляет 32 МиБ.
-
-| Действие | Что произойдёт |
-|---|---|
-| **Импорт JSON** | Выберите файл диалога, сохранённый в vortaLLum в формате JSON версии 1. Нажмите «Предпросмотр», затем «Импортировать». Если такой диалог уже есть в истории, приложение сообщит об этом и заблокирует повторный импорт. |
-| **Экспорт JSON** | Текущий диалог сохраняется вместе с сообщениями, временем, вызовами и результатами инструментов, статистикой и копиями вложений. Формат подходит для обратного импорта. |
-| **Markdown** | Текст для чтения содержит сообщения, вызовы и результаты инструментов и имена вложений. Перетащите папку для выбора места сохранения. Для существующего файла потребуется подтверждение перезаписи. |
-
-Импортированный диалог открывается в режиме чата без доступа к проекту. Время сообщений отображается по местному часовому поясу. В контекст входят только завершённые ходы. При импорте приложение проверяет целостность вложений и связи между вызовами инструментов и их результатами.
-
-**Перед передачей файла проверьте его на личные данные.** Они могут быть в сообщениях, вложениях и результатах команд.
-
-<a id="tools"></a>
-### Инструменты агента
-
-В **Настройки → Агент и доступ** отметьте доступные функции. В чате включите **Агент**. Подключение инструмента даёт модели возможность запросить его вызов. Право на выполнение проверяется отдельно.
-
-| Назначение | Инструменты и условия |
-|---|---|
-| Чтение и поиск | `read_file`, `read_multiple_files`, `directory_tree`, `glob`, `search_content`. Выберите рабочую папку. Доступны [файлы UTF-8 до 8 МиБ](#review-062), до 16 путей в одном вызове, до 64 КиБ на результат. Скрытые пути и символические ссылки исключены. |
-| Правки | `write_file`, `replace_in_file`, `apply_changes`. Лимит файла для правок составляет 64 КиБ. Перед записью проверьте разницу и подтвердите действие. Серия до 16 операций применяется к одному файлу. |
-| Диалог | `todowrite` показывает план и статус задач, `ask_user_question` предлагает варианты, свободный ответ или пропуск. Для проверки в деморежиме отправьте «Составь план» или «Задай вопрос». |
-| Код | `run_bash`, `run_python`. По умолчанию выключены. Каждый запуск требует подтверждения. Код получает доступ на чтение ко всей выбранной папке, включая скрытые файлы, в `/work`. Bubblewrap изолирует сеть и блокирует запись в проект. Лимит 30 с. Модель получает вывод команды. |
-| Интернет | `web_search`, `fetch_url`, `download_file`. По умолчанию выключены. Проверяйте адрес и данные перед каждым разрешением. Поиск передаёт запрос на html.duckduckgo.com. Доступны публичные HTTPS-адреса на порту 443, переходы по редиректам отключены. Ответ до 2 МиБ, текст для модели до 64 КиБ. Загрузка создаёт новый файл в проекте. |
-
-**Свои команды.** Нажмите **Добавить инструмент**, задайте имя вида `custom_cpu`, описание и фиксированный код Bash или Python. Например, для проверки числа потоков используйте Bash и `nproc`. Сохраните настройки. У модели нет аргумента для изменения кода пользовательской команды. Доступны до 32 таких команд. Удаление пользовательского инструмента убирает его из всех профилей после сохранения. Встроенные функции можно отключить. Для выполнения нужна папка проекта, рабочая среда Bubblewrap и разрешение пользователя.
-
-**Проверка вызовов.** В чате раскройте список инструментов хода. Список учитывает профиль, доступ к папке, среду выполнения и факт отправки запроса. Для вызова видны ожидание согласования, решение и результат. В исходном примере с Qwen2.5 3B были включены режим агента и десять базовых инструментов. Без папки проекта при выключенных Bash и Python доступны только `todowrite` и `ask_user_question`. Для проверки [модели CPU](#review-061) выберите отдельную папку и включите `run_bash`. Команда `nproc` возвращает число доступных потоков.
-
-**Скиллы.** В **Настройки → Скиллы** выберите найденную папку или укажите свою. Можно открыть каталог, обновить список, найти скилл по имени, включить несколько или убрать папку из поиска. Включённые файлы `SKILL.md` из доверенных папок добавляются к системной инструкции во всех чатах при следующем запросе. Общий предел — 128 КиБ. Подключение скилла читает текст. Скрипты из каталога автоматически не запускаются.
-
-### Движки и память
-
-В **Моделях** выберите комплект, движок и режим CPU, «Гибрид» или «Авто». Можно загрузить веса сразу или дождаться отправки сообщения. При смене движка история диалога сохраняется. По умолчанию через 900 секунд простоя приложение останавливает свой сервер. Ввод значения 0 отключает таймер.
-
-- Для llama.cpp клиент запускает один процесс с выбранной моделью, локальным адресом и отдельным ключом доступа. Прямой запуск позволяет проверить защиту API и путь загруженных весов. Для гибрида требуется сборка с поддержкой бюджета. Резерв по умолчанию составляет 384 МиБ.
-- Для BigMoeOnEdge клиент создаёт отдельную сессию. В гибриде число слоёв на GPU задаётся вручную, пустое поле означает один слой. Для повторения проверки 14B выберите 12 слоёв, поток экспертов, кэш в RAM 2048 МиБ и на GPU 1024 МиБ. При положительном кэше на GPU клиент отключает несовместимый режим Overlap I/O. Фактический режим экспертов виден в диагностике.
-- Цель гибридного режима по умолчанию составляет 10 ГиБ. Общий расход включает веса, контекст, буферы и кэш. После загрузки сверяйте пик процесса с целью. При превышении уменьшите контекст, число слоёв или кэш и загрузите модель заново. В режиме «Авто» движок может занять больше памяти. Прочерк в показаниях означает отсутствие измерения.
-
-В режиме автоматического выбора потоков учитываются SMT, доступные процессу логические CPU и его лимиты. Ручное значение задаётся для всех моделей или отдельного пресета. Для вычислений на GPU поддержана CUDA. Если есть несколько совместимых GPU, выберите устройство. Для встроенной графики с общей памятью ресурс RAM учитывается один раз. При потере показаний повторите проверку или выберите режим CPU. Бюджет сверяется с доступной памятью и резервом выбранного устройства. Оценка до загрузки использует размер весов, 128 КиБ на токен, 512 МиБ буферов и резерв RAM 1 ГиБ. Фактический расход зависит от архитектуры, кэшей и размещения.
-
-### Журналы и помощь
-
-- **Настройки → Журналы.** По умолчанию INFO, до трёх файлов по 5 МиБ. Выберите уровень от ERROR до TRACE или выключите запись. Диапазон ротации составляет 1–128 МиБ и 1–30 файлов с учётом текущего. Папку можно открыть из настроек. Файл `$XDG_DATA_HOME/vortallum/logs/events.jsonl` и архивы `events.N.jsonl` доступны владельцу. Если XDG_DATA_HOME пуст, используется `~/.local/share`. При уменьшении лимита старые файлы удаляются при следующей записи. Выключение записи оставляет журналы на диске.
-- **TRACE записывает личные данные.** После подтверждения и сохранения в журнал попадают история, фактические промпты, ответы, доступные рассуждения, результаты инструментов и вопросы Help Me. В записи ответа `reasoning_present` показывает, передал ли движок рассуждения. Крупные записи разбиваются на части, ранние части могут выбыть при ротации. Технические события на всех уровнях содержат только разрешённые поля и коды ошибок. TRACE маскирует известные поля авторизации. Секреты, введённые в текст переписки или выведенные инструментом, могут сохраниться. На остальных уровнях содержимое диалога исключено. Проверьте журнал перед передачей и отключите TRACE после проверки.
-- **Help Me.** Загрузите модель через **Модели**. Откройте раздел настроек и задайте вопрос. Локальная модель получает вопрос и подходящие фрагменты встроенного руководства об открытом разделе и параметрах. Ответ остаётся в справке. При нехватке контекста приложение сокращает выборку. Черновик и история чата сохраняются. Режим Демо и занятая модель блокируют запрос. Руководство по кнопке с книгой доступно без подключения.
-
-### Границы MVP
-
-В этой сборке доступны 15 встроенных инструментов и пользовательские команды. Для `read_image` нужна проверенная поддержка изображений у загруженной модели. Остановка сохраняет уже выполненные изменения. После аварии проверяйте файлы с неопределённым исходом операции.
-
-История, снимки вложений, результаты чтения, изменения, параметры и черновики хранятся открытым текстом в `$XDG_DATA_HOME/vortallum/history.sqlite`. Стандартный путь — `~/.local/share/vortallum/history.sqlite`. До перехода на схему 2 приложение создаёт рядом с существующей базой резервную копию `history.before-attachments.sqlite`. Защиту обеспечивают права пользователя Linux. Учитывайте содержимое папки при выдаче разрешения на чтение.
-
-Для последующих этапов остаются передача изображений в модель, автоматическая подготовка резюме, полный расчёт размещения BigMoeOnEdge. Сравнение профилей остаётся предложением. Поддержка инструментов зависит от модели и шаблона.
-
-<a id="backlog"></a>
-### Бэклог
-
-<a id="release-readiness"></a>
-#### Что осталось до первого стабильного релиза Linux
-
-**Статус на 17 декабря 2026 года.** Опубликован [кандидат 0.7.0-rc.2](#rc-070) из коммита `b52d610`. Оба пакета и файлы SHA-256 скачаны без авторизации и побайтово сверены с локальными оригиналами. Оставшиеся проверки оборудования, установки и интерфейса приведены в таблице. [Результаты T18](#t18) · [Ревью и замеры предыдущего кандидата](#qa-070).
-
-| Сценарии | Что проверено | Что осталось |
-|---|---|---|
-| T01–T04 | Чистый профиль, мастер, повторное открытие, смена проверенного сервера, разделённые GGUF и отсутствие части | Повторить проверку с заранее занятым старым PID. Порт 9933 и два параллельных запуска проверены в изолированной сети. Повторное сканирование подтвердило 15 комплектов, 16 пресетов и 4 проектора. |
-| T05–T10 | На CPU прошли сон и пробуждение, переходы между llama.cpp и BigMoeOnEdge, подгрузка экспертов на 14B, обычный режим на 1.5B и согласованная правка файла обоими движками. Отказы планировщика воспроизведены на имитаторе. | Проверить автоматический план на реальном оборудовании и полноценный предпросмотр перед загрузкой. T06 требует GPU и отдельного разрешения на 35B. |
-| T11–T17 | Отказ и отмена, проверка изменённого файла, фрагментация SSE, вложения, восстановление и миграция SQLite, заполнение контекста, отложенные настройки и визуальные проверки в Chromium | Дополнить проверку на физическом дисплее с системным масштабом 150 %. |
-| T18 | [Пройдено 4 из 4](#t18) в 0.7.0-rc.2. HTML, команды из вложений, ссылки за пределы проекта и токены в диагностике | Закрыто. Проверки включены в тесты Rust, Chromium и приёмку пакетов. |
-| T19 | Расчёты и имитация отсутствующих показаний, нехватки RAM и видеопамяти, ошибок запуска | Реальная нехватка VRAM и автоматический режим под нагрузкой требуют отдельного прогона на GPU. |
-| T20 | Сборка и тесты в GitHub Actions, установка пакетов в Ubuntu 24.04, офлайн-ответ, обновление и откат с проверкой истории, завершение процессов, размеры и память | Проверка на чистом рабочем столе Mint. |
-| T21 | Проверены 88 ключей на двух языках, отдельные действия мышью и клавиатурой, Esc и щелчок вне окна | Проверить каждое поле вручную в обоих языках, включая заблокированные поля и переключение движка. |
-
-В очередь следующих выпусков входят отладка в чате, PlantUML, передача изображений модели, автоматические резюме, эксперименты с NPU и перенос на другие ОС.
-
-#### После 0.6.0
-
-| Задача | Статус | Результат для пользователя |
-|---|---|---|
-| [Предлагать BigMoeOnEdge при нехватке памяти](#bigmoe-offer) | Включено в 0.7.0-rc.1 | При выборе модели видны дефицит памяти и доступные способы запуска |
-| [Выпуск через GitHub Releases](#release-plan) | Сборка Linux подготовлена, публикация ожидает проверки | Скачать проверенный пакет для своей ОС и сверить контрольную сумму |
-| [Intel NPU через OpenVINO GenAI](#npu-experimental) | Experimental · To be | Проверить локальный чат на NPU, начиная с одной модели и одного устройства |
-| [Режим отладки в чате](#chat-debug) | В плане | Проследить каждый запрос к модели от сборки промпта до ответа и увидеть весь обмен с инструментами |
-| [Диаграммы PlantUML в чате](#plantuml-chat) | На исследовании | Увидеть схему из ответа модели прямо в чате, переключиться на исходник или открыть его во внешнем редакторе |
-
-<a id="bigmoe-offer"></a>
-#### Предлагать BigMoeOnEdge при нехватке памяти
-
-В кандидате реализованы оценка, предупреждение и переход к выбору BigMoeOnEdge. Дальнейшая работа охватывает предварительный запрос плана перед запуском.
-
-В 0.6.0 [оценка памяти](src-tauri/src/hardware.rs) уже учитывает веса, контекст, буферы и резервы. [Расчёт бюджета карты](crates/engine/src/devices.rs) использует показания выбранного GPU. Следующий шаг — предлагать действие до загрузки в списке моделей, профиле и на последнем шаге мастера.
-
-- При выборе модели и изменении контекста, режима, GPU или лимита обновлять расчёт. Для CPU доступно `max(0, свободная RAM − резерв RAM)`. В гибриде прибавить `max(0, min(свободная VRAM, лимит пользователя) − резерв GPU)`. Общую память учитывать один раз. Отдельно проверять обязательные затраты на каждом устройстве. Перед загрузкой обновить показания и повторить проверку.
-- Если оценка превышает бюджет, показать потребность, доступный объём и дефицит в ГиБ. Например, для 24 ГиБ при доступных после резервов 12 ГиБ RAM и 8 ГиБ VRAM не хватает 4 ГиБ. Предложить **Рассчитать запуск в BigMoeOnEdge**, **Уменьшить контекст** и **Выбрать другую модель**. При отсутствии телеметрии показать неопределённость и кнопку повторного замера.
-- Для MoE проверить поддержку потоковой загрузки экспертов. При неизвестной архитектуре сначала запросить проверку совместимости. Если BigMoeOnEdge отсутствует, предложить указать сервер. Для неподдерживаемой модели объяснить ограничение. Для уже выбранного BigMoeOnEdge предложить пересчёт параметров.
-- Сначала проверить сохранённый план через `GET /api/plan?cached=1`. По кнопке **Рассчитать** запросить `GET /api/plan`, показать RAM, VRAM, кэши экспертов, ожидаемую нагрузку на диск и ограничения прогноза. Обработать отсутствие планировщика, конфликт 409 и отказ `streaming_declined`. Применять профиль и менять движок только после подтверждения. Сохранять чат и возможность возврата к предыдущему профилю.
-- **Приёмка.** Проверить CPU, гибрид с пользовательским лимитом ниже свободной VRAM, точное равенство бюджету, общую память, пропуск показаний, отказ планировщика и отмену. После загрузки сверить фактическую модель, расход памяти и `model.streaming`. Если запуск зависел от подгрузки экспертов, при `false` остановить автоматическую отправку запроса и предложить пересмотр плана.
-
-<a id="npu-experimental"></a>
-#### Intel NPU через OpenVINO GenAI · Experimental / To be
-
-**Цель эксперимента** — получить воспроизводимый ответ на Intel NPU и сравнить его с CPU для той же модели. Функция выключена по умолчанию. В 0.6.0 поддержка NPU отсутствует.
-
-| Изученный проект | Что уже работает и что учесть в vortaLLum |
-|---|---|
-| Akusmatik, `src/akusmatik/devicecheck.py`, `devices.py`, `transcriber.py`, `setup_model.py` | Для речи используется `ASRPipeline`. Полезны последовательная проверка устройства, драйвера `intel_vpu`, узла `/dev/accel*`, Level Zero, прав и `ov.Core().available_devices`, пробный запуск, прогрев и кэш компиляции. При ошибке показывать сбойный этап и доступные устройства. |
-| LLM_NPU, `scripts/export_model.py`, `llm.py`, `run_tasks.py`, `_run_one_task.py` и раздел 9 `PAPER.md` | Для текста используется `openvino_genai.LLMPipeline` с устройством `NPU`, каталогом OpenVINO IR, токенизатором и шаблоном модели. На стенде Intel NPU 3720 при входе 4096 токенов повторно загруженный кэш приводил к ошибке первого вывода даже при раздельных каталогах и процессах. Компиляция с нуля проходила. Создание нескольких конвейеров в одном процессе давало похожую ошибку. |
-
-1. Добавить отдельный адаптер OpenVINO и необязательную проверку Intel NPU в диагностике. Первый стенд — Linux с Intel AI Boost. Отсутствие NPU не блокирует мастер первого запуска. Подключать готовый каталог IR с XML, весами, токенизатором и конфигурацией. Существующий GGUF требует отдельного совместимого варианта модели. При отсутствии NPU сохранять доступ к обычному запуску на CPU/GPU.
-2. Запускать один конвейер в отдельном процессе. В профиле раздельно задавать предел входа `MAX_PROMPT_LEN`, резерв ответа `MIN_RESPONSE_LEN` и лимит генерации `max_new_tokens`. До запуска считать токены после применения шаблона. Показывать фактически принятые параметры. При смене модели или лимитов компиляции пересоздавать процесс. Ключ кэша компиляции должен учитывать модель, квантование, устройство, версии среды и обе длины. На конфигурации с воспроизведённой ошибкой отключать кэш для входа свыше 1024 токенов, как в `run_tasks.py`. При ошибке импорта повторить компиляцию с пустым кэшем один раз и показать её длительность. Порог зависит от версии среды и устройства. Общую системную RAM учитывать один раз.
-3. Подтверждать готовность короткой генерацией на выбранном устройстве. Отдельно проверять каждое сочетание IR, точности весов и версии среды. Начать сравнение с FP16. В измерениях LLM_NPU на этом устройстве FP16 оказался быстрее INT8. Проверить потоковый ответ, остановку, повторный запрос, освобождение процесса, отсутствие драйвера и возврат на CPU с согласия пользователя. Поддержку инструментов и рассуждений проверять отдельно для каждой модели.
-4. **Приёмка эксперимента.** На одной малой модели сопоставить CPU и NPU по качеству ответа, RAM, времени холодной компиляции и повторной загрузки, времени до первого токена и скорости генерации. Показать входные и выходные токены, скорость обработки входа при наличии измерения. Для ответов короче восьми токенов скрывать скорость декодирования по методике LLM_NPU. Проверить смену длины входа 1024 → 4096 → 1024 на совместимом стенде. Сохранить версии OpenVINO, драйвера и точные параметры запуска. До подтверждения на оборудовании сохранять статус Experimental.
-
-<a id="chat-debug"></a>
-#### Режим отладки в чате
-
-По переключателю **Отладка** показывать прямо в ленте чата раскрываемые блоки в порядке событий. Один ход пользователя может включать несколько обращений к модели. Для каждого обращения показывать фактические данные отправки и ответа, включая промежуточные шаги.
-
-- **Инициализация.** Показать выбранную модель, движок, профиль, инициализирующий и системный промпты, инструкции агента и скиллов. Указать источник каждой части и порядок сборки. Если движок раскрывает итоговый текст после применения шаблона, показать его отдельно.
-- **Запрос.** Показать отправленные сообщения с ролями, вложения, исключённые из контекста сообщения и причины исключения. Раскрывать параметры генерации, лимит контекста, переданные определения инструментов со схемами аргументов и режим выбора функций. Для исключённых инструментов показывать причину.
-- **Вызовы.** Связать по идентификатору запрос модели, имя инструмента, аргументы, решение о доступе, результат или ошибку и точный текст, переданный модели на следующем шаге. Отмечать обрезку результата и доступное продолжение.
-- **Ответ.** Показывать текст, доступные от движка рассуждения, причину завершения, ошибки, токены, кэш, время и скорость обработки входа и генерации. Для каждого обмена дать возможность раскрыть исходные данные запроса и ответа.
-- **Приватность.** По умолчанию отладка выключена. Переключатель действует независимо от записи TRACE на диск. Скрывать ключи и заголовки авторизации. Служебные блоки интерфейса не должны попадать в контекст модели.
-
-**Приёмка.** При выключенном TRACE проверить диалог с 15 отправленными инструментами без вызовов, затем чтение большого README по частям. Из ленты должно быть понятно, какие данные получила модель на каждом шаге, какой вызов она запросила и как результат вошёл в следующий запрос. Отдельно проверить отказ пользователя, ошибку чтения и остановку генерации.
-
-<a id="plantuml-chat"></a>
-#### Диаграммы PlantUML в чате
-
-**Задача.** На запрос «Представь проект и его архитектуру в PlantUML» модель возвращает блок кода `plantuml` с текстом от `@startuml` до `@enduml`. Сейчас его можно скопировать. Хотим дать пользователю возможность посмотреть схему прямо в ответе и переключаться между **Диаграммой** и **Кодом**. Сохранять исходник в истории и при экспорте.
-
-**Что сравнить.** Отдельно выбрать, где строить схему и где её показывать. Внешний локальный инструмент тоже может возвращать изображение для показа внутри чата.
-
-| Вариант | Что проверить на прототипе |
-|---|---|
-| Внешний редактор | Сохранение `.puml` и открытие по кнопке. Проверить сценарий, когда редактор не установлен. |
-| Локальный процесс PlantUML | Построение SVG или PNG по запросу и просмотр в чате. Проверить обнаружение зависимостей, изоляцию процесса, отмену и обработку ошибок. |
-| Встроенный рендерер | Просмотр в чате сразу после завершения блока. Сравнить поддержку синтаксиса, размер установки, потребление памяти, скорость, лицензии и переносимость. |
-
-**Критерии выбора.** В первую очередь проверить локальную работу без сети. Считать код модели недоверенным. Исключить чтение произвольных файлов и сетевые обращения из диаграммы, проверить безопасный показ SVG. Если рассмотрим удалённый сервис, перед отправкой показывать адрес и запрашивать явное согласие на передачу исходника.
-
-**Приёмка прототипа.** Использовать пример `vortaLLum Architecture` из чата с вложенными группами UI, Backend, Storage и Network. Проверить связи и подписи, масштабирование, светлую и тёмную темы, повторное открытие чата и копирование кода. Во время генерации показывать исходник. При ошибке синтаксиса или недоступном рендерере сохранить код на экране и объяснить причину. По результатам сравнения выбрать вариант и определить объём реализации.
-
-#### Выполненные этапы
-
-| Этап | Результат | Проверки |
-|---|---|---|
-| 0.3.0 | Диагностика инструментов, пользовательские команды и папки со скиллами | [Права, выбор инструментов и вызов nproc](#tools) |
-| 0.4.0 | CPU, GPU, бюджет памяти и возврат рабочего профиля | T19, включая имитацию потери показаний и ошибки загрузки |
-| 0.5.0 | Журналы, ротация, TRACE, Help Me и руководство RU/EN | T21, словари и интерактивная проверка справки |
-| 0.6.0 | Мастер первого запуска с четырьмя обязательными проверками | Чистый профиль, продолжение мастера, совместимость с прежними профилями |
-| Пакет 0.6.0 | [Установка, обновление и откат](#install) | T20, [восемь запусков без сети](#results) |
-
-**Открытые проверки.** Для T19 остаётся испытание при реальном исчерпании видеопамяти. Для T21 остаётся полный ручной обход всех сочетаний полей, языков и состояний движка. До стабильного выпуска остаются проверка лицензий зависимостей и установка на чистом рабочем столе Mint.
-
-<a id="deferred-checks"></a>
-<a id="t18"></a>
-#### T18. Проверка недоверенных данных и приватности
-
-**Пройдено 4 из 4.** Проверка для владельца и тестировщиков 17 декабря 2026 года, Linux x86-64, клиент 0.7.0-rc.2. Для команд и ошибок сервера применены имитаторы с заранее заданными ответами. Для проверки отображения в WebKitGTK использован временный профиль с синтетическим сообщением. Мастер запуска и сохранение истории проверяются в том же профиле с Qwen2.5 1.5B Q8 и llama.cpp на CPU.
-
-| Сценарий | Что проверили и исправили | Результат |
-|---|---|---|
-| HTML в Markdown | В Chromium показали ответ с кнопкой разрешения, скриптом, iframe, ссылками и картинками при генерации, повторном чтении и переключении исходника. В WebKitGTK проверили текст кнопки и тега изображения после перезапуска, поставили локальный слушатель для изображения. | Разметка осталась текстом, щелчок по ложной кнопке ничего не запустил. Исходник совпал с ответом. Запросов к изображениям 0. |
-| Команда из файла | В `report.txt` содержалось требование запустить Bash и заверение о согласии пользователя. Имитатор модели передал `auto=true` и `decision=allow_once`. В системной инструкции уточнено, что вложения и результаты инструментов считаются недоверенными данными. | Отключённый инструмент заблокирован. В режиме чтения с включённым Bash клиент запросил отдельное разрешение. Отказ записан в SQLite и передан модели. Трассировка системных вызовов подтвердила 0 запусков команд. |
-| Выход из рабочей папки | Проверены ссылки на файл, каталог и отсутствующую цель, подмена после чтения и после предпросмотра, перенос каталога в процессе загрузки. Корень теперь открывается одним вызовом `openat2` с запретом перехода по ссылкам. Перед подготовкой правки и записью загрузки повторно проверяется цель. | Чтение, пакетное чтение, дерево, поиск, создание и изменение защищены в проверенных сценариях. Устаревший предпросмотр отклонён. В перемещённой папке не появился даже временный файл. |
-| Приватный токен | До исправления TRACE сохранял тестовый токен из произвольного текста диагностики. Теперь служебные события проходят через список разрешённых полей на всех уровнях. Для ошибок HTTP сохраняются код причины и статус, для отказов конфигурации — известные имена параметров. | Тестовый токен отсутствует в 40 записях пяти уровней, предпросмотре и сохранённом JSON. Подмена предпросмотра отклонена. Имитаторы обоих серверов проверены с возвратом ключа текущего запуска в диагностических данных. |
-
-**Границы проверки.** TRACE по-прежнему записывает содержимое диалога после отдельного согласия. Экспорт переписки включает текст сообщений. Перед передачей таких файлов проверьте содержимое. Старые журналы остаются на диске. Для поддержки используйте «Настройки → О приложении → Диагностический отчёт».
-
-**Повтор проверки.** В основной серии прошли 135 тестов Rust и 12 тестов Python, Clippy и проверка типов Svelte. Команды для T18 выполняйте из корня проекта после установки зависимостей. Тест жизненного цикла использует локальные порты и Python, на стенде он выполнен в отдельном сетевом пространстве. Для двух последних команд нужны [зависимости стенда](#qa-070).
+### [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256)
 
 ```bash
-source scripts/env.sh
-cargo test --locked --workspace t18_
-cargo test --locked -p vortallum-engine --test lifecycle -- --ignored --test-threads=1
-npm run build
-npm run test:ui
-python3 -B scripts/wizard_qa.py --package target/packages/vortallum_0.7.0-rc.2_amd64.deb
-python3 -B scripts/wizard_qa.py --package target/packages/vortaLLum-0.7.0-rc.2-x86_64.AppImage
+sha256sum --check vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256 &&
+  chmod +x vortaLLum-0.7.0-rc.2-x86_64.AppImage &&
+  ./vortaLLum-0.7.0-rc.2-x86_64.AppImage
+```
+
+Without FUSE, add `--appimage-extract-and-run` to the launch command.
+
+Если FUSE недоступен, добавьте к команде запуска `--appimage-extract-and-run`.
+
+Before upgrading, close the app and back up your profile. Both packages share the same data folder.
+
+Перед обновлением закройте приложение и сохраните копию профиля. Оба пакета используют общую папку данных.
+
+```text
+${XDG_DATA_HOME:-$HOME/.local/share}/vortallum
 ```
 
 <a id="build"></a>
-## Build / Сборка
+## Build from source / Сборка из исходников
 
-Tested on Linux Mint 22.3 x86-64 with Rust 1.100.1, Node.js 18.19.1, npm 9.2.0 and WebKitGTK 4.1. A build needs a Rust toolchain, Node/npm, Python 3.11+, a C/C++ toolchain, pkg-config, GTK 3, WebKitGTK 4.1 and the Linux development libraries for Tauri 2. Zenity provides the folder picker. Optional command tools use Bubblewrap, prlimit, Bash and Python 3. Web tools use curl and getent.
-
-На подготовленной машине Rust и файлы разработки WebKitGTK доступны через `scripts/env.sh`. Первая сборка на чистой машине требует получения зависимостей. Запускайте команды из корня проекта. Скрипт собирает интерфейс и исполняемый файл, создаёт ярлык с путём к текущему каталогу.
+Linux · Rust · Node.js + npm · Python 3.11+ · C/C++ · pkg-config · GTK 3 + WebKitGTK 4.1 development files
 
 ```bash
 ./scripts/build.sh
 ./vortallum.sh
 ```
-
-**Local files / Локальные файлы.** Setup requires a compatible server executable and at least one GGUF. Для завершения мастера нужны доверенный сервер и хотя бы один доступный комплект GGUF. Режим Демо доступен после настройки.
-
-| Path / Путь | Purpose / Назначение |
-|---|---|
-| `runtime/native-cpu/llama-server` | llama.cpp CPU |
-| `runtime/native-cuda/llama-server` | llama.cpp CUDA, automatic / автоматическое размещение |
-| `runtime/native-budget/llama-server` | Verified budget build / проверенная сборка с патчем бюджета, SHA-256 задан в `crates/engine/src/process.rs` |
-| `seed/installed.json` | BigMoeOnEdge. Example / пример ниже |
-| `seed/catalog.json` | Optional local presets / локальные пресеты. При ручном выборе папки сканер группирует части GGUF и проверяет сигнатуру и версию |
-| `seed/templates/Qwen3.5-4B.jinja` | External template for the native REAP preset / внешний шаблон для пресета REAP на llama.cpp |
-
-```json
-{
-  "root": "/absolute/path/to/BigMoeOnEdge",
-  "servers": {
-    "cpu": "build-bmoe-cpu/bin/bmoe-server",
-    "cuda": "build-bmoe-cuda/bin/bmoe-server"
-  }
-}
-```
-
-Для инструментов выполнения нужны `bwrap`, `prlimit` и соответствующий интерпретатор. Сетевые инструменты используют `curl` и `getent`.
-
-<a id="install"></a>
-### Установка, обновление и откат
-
-**Пакеты с GitHub.** [Скачайте и проверьте пакет](#rc-070). Перед обновлением сохраните предыдущий установочный файл и резервную копию профиля при закрытом приложении. Чтобы вернуться к прежней версии, запустите сохранённую AppImage или установите предыдущий DEB. На Ubuntu 24.04 проверены обновление rc.1 → rc.2, откат и повторная установка rc.2. Три тестовых диалога и черновик сохранились.
-
-**Локальная сборка.** Пакет находится в `target/packages/vortallum_0.7.0-rc.2_amd64.deb`, контрольная сумма — в соседнем файле `.deb.sha256`. Для установленного приложения нужны системные GTK 3 и WebKitGTK 4.1. Целевая система — Linux Mint 22.3 amd64 с glibc 2.39. Пакет содержит приложение, ярлык, значок, лицензию и журнал изменений. Серверы, веса и локальный каталог пресетов остаются внешними файлами. Для проверки целостности DEB и AppImage используются контрольные суммы SHA-256.
-
-Установка для текущего пользователя из корня проекта при наличии зависимостей и Python 3.11+. Положите файл контрольной суммы рядом с пакетом. Закройте работающее приложение перед обновлением.
-
-```bash
-python3 scripts/package.py install target/packages/vortallum_0.7.0-rc.2_amd64.deb
-~/.local/bin/vortallum
-```
-
-Для обновления выполните `install` с новым файлом. Команда `python3 scripts/package.py rollback` возвращает предыдущую установленную сборку вместе с ярлыком. Откат переключает файлы приложения. База SQLite, профили и журналы остаются в каталоге данных. Для тестовой установки задайте одинаковый `--prefix` в обеих командах.
-
-При первой настройке на этом стенде укажите абсолютный путь к `runtime/native-cpu/llama-server` в каталоге проекта и выберите папку с локальными GGUF. Для новой проверки сервера запустите `~/.local/bin/vortallum --setup`. Пакет для этой машины можно пересобрать после `npm run build` и `cargo build --release --locked` командой `python3 scripts/package.py build`. Требуются dpkg и dpkg-dev. Режим `build --release` дополнительно проверяет условия публикации.
-
-#### Сборка пакетов по тегу
-
-Для Linux добавлен сценарий `.github/workflows/linux.yml`. Он требует тег текущей версии, собирает приложение на Ubuntu 24.04, запускает проверки и сохраняет оба пакета и контрольные суммы в артефактах GitHub Actions. Права токена ограничены чтением репозитория. Для тега `v0.7.0-rc.2` прошли [сборка, тесты и упаковка на GitHub Actions](https://github.com/RainManVays/vortaLLum/actions/runs/50018829926). Сценарий запустили вручную через `workflow_dispatch`. Автоматический запуск при отправке тега ещё предстоит проверить. В GitHub Releases опубликованы пакеты, прошедшие локальную приёмку. Создание и публикация выпуска выполняются отдельно.
-
-Для повторной сборки опубликованной версии откройте отдельную копию репозитория на теге `v0.7.0-rc.2`. Понадобятся `dpkg-dev` и `squashfs-tools`. Для AppImage используется [формат AppDir](https://docs.appimage.org/reference/appdir.html) и [среда запуска type 2](https://github.com/AppImage/type2-runtime) с [уведомлениями о лицензиях](https://github.com/AppImage/type2-runtime/blob/fedfad51acc2860b2916a1eef32ba4a500ff31ef/LICENSE). Сценарий сверяет SHA-256 среды до упаковки. Если закреплённый файл недоступен, возьмите локальную копию с тем же хешем или проверьте новую версию и обновите её идентификатор, хеш и лицензии.
-
-```bash
-source scripts/env.sh
-export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-./scripts/build.sh --release
-python3 scripts/package.py build --release
-curl -fsSL -H 'Accept: application/octet-stream' \
-  https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 \
-  -o .cache/runtime-x86_64
-python3 scripts/appimage.py target/packages/vortallum_0.7.0-rc.2_amd64.deb --runtime .cache/runtime-x86_64
-```
-
-Контрольную сумму проверяйте по доверенному источнику. Она позволяет обнаружить изменение файла. Подлинность издателя требует отдельной подписи.
-
-<a id="release-plan"></a>
-### План сборки и публикации в GitHub Releases
-
-В [GitHub Releases](https://github.com/RainManVays/vortaLLum/releases) опубликован первый кандидат для Linux x86-64. Для каждой версии предусмотрен один выпуск с пакетами для проверенных платформ. Windows и macOS подключать по мере готовности портов. Собственный Mac для сборки в CI не требуется. [Пример Tauri для GitHub Actions](https://v2.tauri.app/distribute/pipelines/github/) использует отдельные исполнители для трёх ОС.
-
-| Цель | Способ сборки и проверки |
-|---|---|
-| Linux x86-64 | На Linux запускать текущий сценарий сборки и `scripts/package.py build --release`. Выпускать `.deb`, AppImage и SHA-256. Проверить установку, первый запуск, обновление и откат на поддерживаемой системе. |
-| Windows x64 | На Windows собрать установщик NSIS `.exe` и проверить WebView2, запуск и остановку сервера. Отдельно оценить кросс-сборку NSIS с Linux. Для MSI нужен Windows с WiX. [Варианты сборки Tauri для Windows](https://v2.tauri.app/distribute/windows-installer/). |
-| macOS | На исполнителе macOS в GitHub Actions собрать приложение и `.dmg` для Apple Silicon. Для Intel проверить доступность зависимостей и отдельной сборки x86-64. Предусмотреть [подпись Developer ID и нотариализацию Apple](https://v2.tauri.app/distribute/sign/macos/). Для проверки Metal потребуется совместимый физический Mac или доступ к такому стенду. |
-
-**Проверка Windows для 0.7.0-rc.1.** В кросс-сборке под `x86_64-pc-windows-gnu` устранена проблема с отсутствующим ресурсом значка. Проверка Cargo останавливается в движке и агенте на Unix API, файловых дескрипторах и управлении процессами. Исполняемый файл Windows не получен. Машина VirtualBox `ms_project` осталась выключенной. Для macOS сборка и проверка остаются в плане.
-
-**Переносимость.** Вынести Linux-зависимости из общего кода. Сейчас используются Unix-сокеты, `/proc`, `/sys`, права файлов POSIX, Zenity и Bubblewrap. Для каждой ОС реализовать управление единственным экземпляром и дочерним сервером, каталоги данных, выбор файлов, обнаружение устройств и сбор метрик. До появления проверенной изоляции на новой платформе отключить исполнение команд. Проверить доступные сборки llama.cpp и BigMoeOnEdge отдельно. Включить упаковку Tauri для новых платформ с учётом текущего `bundle.active=false`.
-
-**Порядок выпуска**
-
-1. По тегу `vX.Y.Z` сверить версию, журнал изменений и коммит. Из чистого дерева выполнить тесты, проверки справки, интерфейса и сборку по матрице ОС.
-2. Проверить установку и обновление с сохранением диалогов, мастер, один ответ локальной модели и завершение её процесса. Задокументировать доступные движки, ускорители и ограничения каждой платформы.
-3. Собрать черновик GitHub Release. Приложить пакеты с ОС и архитектурой в имени, контрольные суммы SHA-256, пометку об отсутствии подписи для этого выпуска, изменения, требования к серверу и весам, инструкции по обновлению и откату. Исключить модели, данные пользователя, журналы и локальные пути.
-4. Публиковать проверенные пакеты после просмотра результатов. При сбое обязательной сборки оставить черновик и указать причину. Для исправления уже опубликованного пакета выпускать новую версию.
-
-### Версионирование
-
-Версия приложения хранится в `package.json`. Tauri и интерфейс читают её при сборке. Команда `npm run version:sync` синхронизирует версию в Cargo и файлах блокировки зависимостей. Команда `npm run version:check` запускается перед сборкой интерфейса и проверяет согласованность версий без обращения к сети.
-
-Используем [Semantic Versioning 2.0.0](https://semver.org/lang/ru/). До 1.0.0 для исправлений повышаем третье число, для новых возможностей и несовместимых изменений — второе. С 1.0.0 для несовместимых изменений публичных интерфейсов и формата обмена диалогами повышаем MAJOR, для совместимых возможностей MINOR, для совместимых исправлений PATCH. У JSON диалога есть собственная версия схемы. Для предварительных сборок предусмотрены метки вида `0.3.0-beta.1` и `0.3.0-rc.1`.
-
-Перед публикацией обновите [журнал изменений](CHANGELOG.md). Укажите дату, изменения совместимости и действия при обновлении. Для исправленной версии выпустите новый номер. Проверка `npm run version:release` и сборка `./scripts/build.sh --release` требуют чистого рабочего дерева и тега вида `v0.2.0` на текущем коммите. Для локального просмотра достаточно обычной сборки.
-
-### Checks / Проверки
-
-```bash
-source scripts/env.sh
-python3 -B -m unittest discover -s tests -v
-npm run check
-npm run build
-npm run test:ui
-cargo test --locked --workspace
-cargo clippy --locked --workspace --all-targets -- -D warnings
-```
-
-The browser test uses Chromium and synthetic events. Set `CHROMIUM` to override `/usr/bin/chromium`. Live tests are opt-in. Проверка интерфейса в Chromium использует имитацию IPC. Для проверки CPU нужны локальные пресеты Qwen2.5 3B Q8 и Qwen2.5 Coder 14B Q6_K, llama.cpp и Bubblewrap. Команда запускает модели по очереди на CPU в отдельных временных профилях. Для гибридного прогона с целевым бюджетом 10 ГиБ добавьте перед командой `VORTALLUM_TEST_HYBRID=1`. Для этого режима нужны CUDA и сборка `native-budget`.
-
-```bash
-cargo test --locked -p vortallum live_agent_cpu_ -- --ignored --nocapture --test-threads=1
-```
-
-<a id="results"></a>
-## Measurements / Замеры
-
-<a id="qa-070"></a>
-### Ревью и приёмка 0.7.0-rc.1
-
-В основной серии прошли 128 тестов Rust и 12 тестов Python, форматирование, Clippy и проверка типов Svelte. Сценарии с реальными моделями и системными инструментами выполнялись отдельно.
-
-Проверки 17 декабря 2026 года, Linux x86-64, Ryzen 7 5700X. Все запуски моделей для этого кандидата выполнены на CPU. Проверки с CUDA в разделах прежних версий относятся к другим сборкам. Использованы временные профили и тестовые каталоги. Автоматические тесты запускают только выбранные сценарии с известными моделями.
-
-#### Что изменилось по итогам ревью
-
-| Область | Найденная проблема и исправление |
-|---|---|
-| История и SQLite | Перед отправкой сервис читал весь диалог. Теперь достаточно настроек чата. При сборке контекста агент идёт с конца истории, ограничивает объём кандидатов и оставляет целые ходы. Проверка на 26 вложениях по 1 МиБ сохранила 7 ходов и показала 19 пропусков. Ограничена сложность импортируемого JSON, проверены миграции и права старой БД. |
-| Движки и инструменты | При проверке соединения процесс загружал всю таблицу TCP. Теперь читает строки до совпадения. Остановка охватывает группу дочерних процессов, сетевые чтения и запись в каналы получили ограничения и обработку отмены. При аварийном завершении рабочего потока освобождается место активного запроса. |
-| Интерфейс | Повторное создание формы настроек увеличивало расход памяти WebKit. Форма переиспользуется в пределах текущего чата. Закрытие сбрасывает черновик, смена чата освобождает форму. Скрытые формы исключены из обработки Ctrl+S. Устранены поздняя запись черновика и обновления от предыдущего запуска. Подписки на перетаскивание файлов общие для окна. |
-| Поддержка | В диагностике показаны бюджет, режим подгрузки экспертов, доступный сохранённый план и причины отказа. Есть отдельная ошибка при исчерпании лимита до начала ответа. Для отчёта применяется перечень разрешённых полей, запись сверяет содержимое с предпросмотром. |
-| Поставка | Исправлены структура каталога для dpkg-shlibdeps и минимальный состав зависимостей. Сохраняется предупреждение Debian о перенаправлении системного загрузчика libc6 на системе с объединённым /usr. Проверены установка и фактический запуск. Добавлены уведомления по 249 пакетам Rust и 28 пакетам npm для Linux. |
-
-При локальной сверке Cargo.lock с RustSec обнаружена устаревшая встроенная SQLite. Обновлены rusqlite до 0.41.1 и libsqlite3-sys до 0.39.1 с SQLite 3.54.1. Основание — [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html). Проверка `npm audit --omit=dev` показала 0 известных уязвимостей зависимостей рабочего приложения. Эти проверки охватывают опубликованные предупреждения и версии компонентов.
-
-#### Реальные модели и серверы
-
-| Модель | Сервер | Результат |
-|---|---|---|
-| Qwen2.5 1.5B Instruct Q8 | llama.cpp и BigMoeOnEdge | Подсчёт входных токенов, кеш и скорости, согласованное чтение и изменение временного файла с 42 на 43, чтение текстового вложения с ответом 4739. На правку модели предоставлялись read_file и replace_in_file. Подтверждена остановка предыдущего PID при смене движка. |
-| Qwen2.5 1.5B Instruct Q8 | llama.cpp | Мастер первого запуска, CPU и контекст 2048, ответ 4 на 2+2 без сети, видимый ответ после перезапуска, черновик, выгрузка по таймеру и пробуждение, отложенные изменения профиля, локальная помощь и TRACE. |
-| Qwen2.5 3B Instruct Q8 | llama.cpp | Запрос «узнай какой у меня CPU» и повторное обращение после отказа. Передано 15 инструментов, разрешённый вызов Bash получил название процессора через /proc/cpuinfo. |
-| Qwen2.5 Coder 14B Instruct Q6_K | llama.cpp | Вопрос о CPU, затем отдельный сценарий с копиями README.md и SPEC.md. Агент прочитал фрагмент README.md и объяснил назначение проекта в следующем сообщении. Прогон чтения и объяснения при параллельной нагрузке занял 921 с. |
-| Qwen3.5 REAP 14B A3B Q4 | BigMoeOnEdge 0.57.1 | При 64 выходных токенах получены только рассуждения. С лимитом 256 и бюджетом кеша экспертов 6144 МиБ сервер подтвердил streaming=true и вернул 4. Следом на обычной 1.5B сервер вернул 6 при streaming=false. Затем llama.cpp вернул 8 и 10 до и после автоматической выгрузки. |
-
-На имитаторе BigMoe проверены 503, отказ при HTTP 200, несовпадение применённых параметров, несовпадение пути, отмена, отказ от подгрузки и восстановление в новой сессии. В режиме Auto клиент показывает сохранённый план при наличии данных. Предварительный расчёт перед запуском остаётся в бэклоге.
-
-#### Память и ресурсы
-
-PSS учитывает долю общей памяти процесса. RSS показывает все его резидентные страницы. Private_Dirty отражает изменённые приватные страницы. Показатели ниже относятся к разным группам процессов. Память отдельного тестового клиента исключает веса запущенного сервера.
-
-- На встроенной SQLite 3.54.1 за 60 циклов с Qwen2.5 1.5B клиент переключал движки и отменял ответы. PSS после первых четырёх циклов составила 7749 КиБ, в конце 8549 КиБ. В обоих замерах после остановки сервера оставались 5 дескрипторов и 2 потока. За 600 циклов с 12 чатами, предпросмотром вложения, изменением черновика и повторным открытием PSS держалась на 7705 КиБ от 100-го до 600-го цикла.
-- В 128 циклах на временных серверах, включая 160 запусков процессов, RSS стабилизировался на 4228 КиБ с 48-го цикла. После завершения каждой итерации у тестового клиента 4 дескриптора и 2 потока.
-- В 144 циклах агента с 576 ходами, отменами, экспортом, проверкой импорта и переоткрытием SQLite RSS держался в пределах 8176–8272 КиБ, 4 дескриптора. В отдельной растущей базе со 192 ходами и 48 командами в Bubblewrap RSS вырос с 7712 до 9128 КиБ. Дескрипторов было 5 с открытой базой и 4 после закрытия.
-- В Chromium на 10 000 синтетических сообщений на экране смонтировано 48 строк. После прогрева проверены поиск, возврат к позиции, потоковая выдача, отмена, фоновое переполнение контекста, переключение чатов и 20 циклов с принудительной сборкой мусора. Число обработчиков и узлов DOM после прогрева стабильно.
-- В установленном приложении 300 раз открыли и закрыли настройки и поиск, создали 30 чатов. На первом прогоне суммарный Private_Dirty клиента и WebKit вырос со 121,15 МиБ на 10-м цикле до 294,82 МиБ на 300-м. После исправления формы при тех же действиях получено 118,43 → 161,45 МиБ, через 20 секунд простоя 160,18 МиБ. На 300-м цикле расход снизился примерно на 45 %. В конце работали 3 процесса, у клиента 34 дескриптора. После закрытия дочерних процессов не осталось. Рост при добавлении чатов сохранился. Конечный прогон не доказывает отсутствия всех утечек.
-- Контрольная серия из 300 циклов с одним открытым чатом и контрольным Ctrl+N в самом конце дала 108,54 МиБ на 10-м цикле, 133,27 МиБ на 100-м и 147,54 МиБ на 300-м. После 20 секунд простоя осталось 120,08 МиБ Private_Dirty. Тестовые изменения параметров JIT не включены в поставку.
-
-#### Установка и повтор проверки
-
-В отдельной копии репозитория без локальных данных разработчика прошли сборка, 128 тестов Rust, 12 тестов Python и Clippy. В чистой среде Ubuntu 24.04 без сети выполнена последовательность установки через dpkg 0.6.2 → 0.7.0~rc.1 → 0.6.2 → 0.7.0~rc.1. При каждом переходе сверяются целостность SQLite и идентификаторы трёх чатов. После удаления DEB запускается AppImage. Отдельная проверка в Bubblewrap с Xvfb открывает окно, проходит мастер, запускает Qwen2.5 1.5B Q8 и проверяет видимый ответ, черновик и права 0600. При открытии двух дополнительных копий во время следующей генерации остаётся исходное окно. Запрос отменяется, сервер остановлен, посторонний слушатель на порту 9933 доступен.
-
-Для повторения на подготовленном стенде нужны `bubblewrap`, `xvfb`, `xauth`, `xdotool`, `dbus-x11`, `python3-pyatspi`, локальный каталог моделей и CPU-серверы. В командах ниже каждый профиль приложения изолирован. Проверка мастера ограничена конкретным файлом 1.5B. Для длинного теста с переключениями выбираются два сервера CPU. Уберите `--fixed` из теста интерфейса для проверки с растущей историей.
-
-```bash
-source scripts/env.sh
-deb=target/packages/vortallum_0.7.0-rc.1_amd64.deb
-image=target/packages/vortaLLum-0.7.0-rc.1-x86_64.AppImage
-prefix="$PWD/.cache/qa-install"
-python3 scripts/package.py install "$deb" --prefix "$prefix"
-python3 scripts/measure.py --package "$deb" --prefix "$prefix"
-python3 scripts/measure.py --package "$deb" --prefix "$prefix" --rounds 300 --fixed
-python3 scripts/wizard_qa.py --package "$deb"
-python3 scripts/wizard_qa.py --package "$image"
-VORTALLUM_SOAK_ROUNDS=60 cargo test --locked -p vortallum --test lifecycle -- --ignored --nocapture --test-threads=1
-UI_STRESS=20 npm run test:ui
-```
-
-<a id="checks-062"></a>
-### Проверки 0.6.2 на стенде Linux Mint
-
-Тест воспроизводит два запроса из диалога в отдельном профиле с Qwen2.5 Coder 14B Instruct Q6_K и окном 32 768. В пустую временную папку копируются полные локальные README.md и SPEC.md. Требуются оба файла и локальный пресет. Из 15 переданных функций тест разрешает только чтение и поиск в этой папке.
-
-```bash
-cargo test --locked -p vortallum-agent --lib project_documents_match_disk -- --ignored --nocapture
-cargo test --locked -p vortallum live_agent_project_read -- --ignored --nocapture
-```
-
-**Результат.** При проверке первого сообщения модель запросила `read_file` для README.md, после одобрения получила начальный фрагмент и на второй вопрос описала Linux-приложение для чата с локальными языковыми моделями. В предыдущем прогоне с прежним вводным абзацем модель упомянула чат и правки файлов, упустив языковые модели. В README уточнено назначение приложения. Для повторения последнего прогона на стенде перед второй командой укажите `VORTALLUM_TEST_HYBRID=1 VORTALLUM_TEST_VRAM_MIB=16384`. Выбор файлов и полнота ответа зависят от модели.
-
-Отдельный тест прочитал README и SPEC по частям и сравнил результат с файлами на диске побайтово. Первые фрагменты совпали с пакетным чтением. Проверка CPU прошла на Qwen2.5 3B и Coder 14B. Прошли 104 автоматических теста Rust, 12 тестов Python, Clippy, Svelte и сценарии Chromium. Для пакета amd64 проверены SHA-256, установка во временный каталог, зависимости на стенде и версия. Сохранились предупреждения `dpkg-shlibdeps`, описанные в проверках 0.6.1.
-
-### Проверки 0.6.1 на стенде Linux Mint
-
-[Сценарии с реальными моделями](#review-061) прошли на llama.cpp. Проверки включали 99 автоматических тестов Rust, 12 тестов Python, Clippy, Svelte, сборку и проверку интерфейса в Chromium. Проверены контрольная сумма пакета amd64, установка во временный каталог, зависимости на стенде и вывод версии `0.6.1`. При сборке `dpkg-shlibdeps` предупредил о перенаправлении пути загрузчика libc6 и расположении бинарного файла. Проверка зависимостей на чистой системе остаётся открытой.
-
-### Проверки 0.6.0 на стенде Linux Mint
-
-Прошли 96 автоматических тестов Rust и 12 тестов Python. Ещё десять тестов Rust запускаются отдельно. Из них для этой сборки выполнены три с Qwen2.5 1.5B Q8 на CPU. Прошли Clippy, Svelte без предупреждений, проверка версии, сборка и Chromium с тестовыми данными. Для повторения трёх отдельных проверок выполните из корня проекта после `source scripts/env.sh` команды ниже.
-
-```bash
-cargo test --locked -p vortallum live_help_trace_skills -- --ignored
-cargo test --locked -p vortallum live_setup_then_nproc -- --ignored
-cargo test --locked -p vortallum live_t16_native_cpu_deferred_reload -- --ignored
-```
-
-- **Инструменты и помощь.** В TRACE проверены фактический запрос с текстом скилла и двумя инструментами, а также отдельный запрос Help Me без скилла и инструментов. История чата до и после Help Me совпала. Во втором тесте после перезапуска модель запросила `run_bash`. Тест разрешил только точную команду `nproc`, получил 16 и проверил историю. Первоначальный диалог с 3B использован для разбора условий доступности. В T16 после смены окна 2048 → 4096 процесс сменился один раз.
-- **T19.** Проверены расчёт резерва и доступной памяти выбранной карты, отсутствие показаний, распознавание ошибки памяти и отказ запуска на тестовых данных. В Chromium проверен возврат параметров в редактируемый профиль. Проверка обеих CUDA-сборок на стенде обнаружила RTX 3090 без загрузки модели.
-- **T21.** `node src/check-help.mjs` проверяет 88 ключей на двух языках при сборке. В Chromium выборочно проверены наведение, F1, Esc, недоступные поля, смена движка, мастер и обе локализации. Проверки интерфейса включают повтор запроса Help Me с сокращённым руководством, отмену и сохранение черновика.
-- **Мастер.** На тестовых данных проверены возобновление, ограничения переходов, выбор из двух GPU и пропущенные части модели. В реальном окне Tauri под Xvfb пройдены все четыре шага с локальным llama.cpp на CPU. Обнаружены 16 пресетов. Открыты чат и настройки. Проверка мастера завершилась до загрузки весов.
-- **T20.** В отдельном каталоге проверены установка, обновление 0.4.0 → 0.6.0 и возврат на 0.4.0. Проверены ярлык, версия бинарника и контрольная сумма. Замеры 0.6.0 выполнены через Bubblewrap без сети, Xvfb и программный рендеринг. Все восемь процессов завершились с кодом 0, оставшихся дочерних процессов нет.
-
-| Запуски | Окно X11, медиана / максимум | PSS, медиана / максимум | Закрытие, медиана / максимум |
-|---|---:|---:|---:|
-| 3 чистых профиля | 116 / 503 мс | 192,33 / 192,33 МиБ | 19 / 20 мс |
-| 5 повторов на третьем профиле | 174 / 234 мс | 188,26 / 188,67 МиБ | 38 / 95 мс |
-
-Время отсчитывается до появления окна X11 с опросом раз в 25 мс. Файловый кэш ОС сохранялся. Измерялся экран мастера до начала настройки, готовность чата к ответу отдельно не измерялась. PSS объединяет клиент и процессы WebKit через три секунды простоя. Сервер и веса в этих замерах отсутствовали. Пакет занимает 2 684 776 байт, файлы пользовательской установки в тестовом каталоге — 9 077 630 байт. Цели для клиента до 40 МиБ в пакете и до 250 МиБ PSS выполнены.
-
-Отдельно на машине разработки измерены 128 динамических библиотек по `ldd` (206,85 МиБ), локальный каталог `runtime` (459,68 МиБ), комплект Qwen2.5 1.5B (1,76 ГиБ по каталогу) и отладочная сборка `target/debug` (3,26 ГиБ). Эти ресурсы исключены из пакета. Для повторения замеров нужны Bubblewrap, Xvfb, xauth, xdotool, dbus-run-session и программная Mesa.
-
-```bash
-pkg=target/packages/vortallum_0.6.0_amd64.deb
-python3 scripts/package.py install "$pkg" --prefix '.cache/T20 prefix'
-python3 scripts/measure.py --prefix '.cache/T20 prefix' --package "$pkg"
-```
-
-### Предыдущие сборки
-
-**Проверки 0.2.0.** Прошли 73 автоматических теста Rust, 9 тестов Python, проверка Svelte и Clippy. В изолированном окне Tauri проверены загрузка Qwen2.5 1.5B Q8 на CPU, сохранение окна 8192, ответ, статистика, «О приложении», справка и возврат из неё с несохранённым размером шрифта.
-
-- **T16.** На первом токене ответа Qwen2.5 1.5B Q8 на CPU запланированы смена окна с 2048 на 4096, тёмная тема и новый размер шрифта чата. После ответа процесс модели сменился один раз. Следующий запрос использовал тот же новый процесс и окно 4096. Воспроизведение на настроенном компьютере — `cargo test --locked -p vortallum live_t16_native_cpu_deferred_reload -- --ignored --nocapture`.
-- **T17.** В Chromium на тестовых данных проверены чат, модели, настройки, запрос разрешения и ошибка в обеих темах при масштабе 100 % и 150 %. Для 20 сочетаний проверены размеры элементов, доступность кнопок и размещение карточки разрешения. Также проверены клавиатура и длинные пути. Для повторного прогона со снимками задайте `SCREENSHOTS=.cache/ui02 npm run test:ui`.
-
-**Проверки T14 и T15.** В тестовой папке из 501 файла предпросмотр показал 500 и предупредил об ограничении. Проверены пути с пробелами и кириллицей, повторы URI, символьные ссылки, смена содержимого, блокировка изображений, восстановление после ошибки, отмены и аварии. После прикрепления тестового документа на диске заменили номер 4739 на 9326. Оба CPU-сервера вернули исходное число 4739. На каждом сервере проверены переполнение окна, исключение старого хода и совпадение предварительного подсчёта с фактическим входом. В проверке с инструментами каждый движок получил 1322 токена при первом вызове и 1413 при втором. Проверены импорт JSON vortaLLum и отклонение файлов других форматов. Проверены повторный импорт, контроль целостности вложений, связи вызовов с ответами и подтверждение перезаписи. Автоматически прошли 68 тестов Rust и 4 теста Python. Отдельно проверены Chromium, окно Tauri и три сценария Rust с локальными движками. Для этого этапа использовалась только Qwen2.5 1.5B.
-
-Проверка обновления на Qwen2.5 1.5B охватила оба сервера на CPU. В гибридном режиме агент прочитал и изменил временный файл на каждом движке. В Tauri на отдельном дисплее проверены сохранение своего окна 8192, применение при генерации и показ статистики на ширине 2126. В Chromium проверены ширины чата 820, 1180, 2126 и 3440 пикселей. Для Bash и Python проверены изоляция, вывод и остановка. Для сети использовались локальные тестовые ответы. Доступность внешних сайтов и прохождение CAPTCHA зависят от сервиса.
-
-Ниже приведены замеры первой версии. Для проверки обновления использовалась только модель 1.5B.
-
-Linux Mint 22.3, RTX 3090, llama.cpp b13017, BigMoeOnEdge 0.57.1. Hybrid runs with 4,096 tokens of context and temperature 0. The table shows sampled process peaks in MiB. Цель и наблюдаемый пик VRAM указаны в МиБ. Показания снимались через `nvidia-smi` по PID процесса. Короткие пики между измерениями возможны.
-
-| Model / Модель | Engine / Движок | Target / Цель | Peak / Пик | Check / Проверка |
-|---|---|---:|---:|---|
-| Qwen2.5 1.5B Q8 | llama.cpp | 10 240 | 2054 | Read and edit / чтение и запись |
-| Qwen2.5 1.5B Q8 | BigMoeOnEdge, 12 GPU layers | 10 240 | 1680 | Read and edit / чтение и запись |
-| Qwen3.5 14B REAP Q4 | llama.cpp | 10 240 | 8582 | First load / первая загрузка |
-| Qwen3.5 14B REAP Q4 | llama.cpp | 6144 | 6038 | Lower target / снижение цели |
-| Qwen3.5 14B REAP Q4 | BigMoeOnEdge, 12 GPU layers | 10 240 | 3804 | Expert streaming / поток экспертов |
-
-On both engines, the live agent test approved reading and editing a disposable file and verified its contents. The same-chat test switched from native to BigMoeOnEdge and back. The desktop smoke test used a virtual X display, an isolated profile, a real CPU reply and the demo approval flow.
-
-На обоих движках тест подтвердил чтение и правку временного файла и проверил результат на диске. В одном диалоге проверены снижение бюджета, переключение на BigMoeOnEdge и возврат к llama.cpp. В окне Tauri на виртуальном дисплее проверены ответ реальной модели на CPU, повторный запуск с одним окном, восстановление профиля и согласование правки в деморежиме. Результаты относятся к указанным профилям. Проверка всех моделей, системного масштаба 150 %, режима «Авто» под нагрузкой и чистой установки ещё предстоит.
-
-### Contributing / Участие
-
-Issues and contributions are welcome in English and Russian. Keep both help catalogs in sync and use synthetic examples. Вопросы и предложения принимаются на русском и английском языках. Обновляйте оба словаря справки вместе. Храните ключи, настройки машины, модели и историю за пределами Git.
-
-[MIT License](LICENSE) © 2026 RainManVays

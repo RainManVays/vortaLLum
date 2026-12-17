@@ -869,7 +869,12 @@ mod tests {
                 if pages == 0 {
                     assert_eq!(batch[path].as_str().unwrap(), part);
                 }
-                let (_, body) = part.split_once('\n').unwrap();
+                let body = if expected.len() <= MAX_TEXT {
+                    part.as_str()
+                } else {
+                    assert!(part.starts_with("[File excerpt:"));
+                    part.split_once('\n').unwrap().1
+                };
                 assert!(!body.is_empty());
                 actual.push_str(body);
                 pages += 1;
