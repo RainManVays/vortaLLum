@@ -2,11 +2,21 @@
 
 # vortaLLum
 
-A Linux desktop app for chatting with local GGUF models.
+A Linux desktop app for chatting with local GGUF models, built with **Rust** and Tauri.
 
-Настольное приложение для чата с локальными моделями GGUF на Linux.
+Настольное приложение на **Rust** и Tauri для чата с локальными моделями GGUF на Linux.
 
 [English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2) · [MIT](LICENSE)
+
+## Screenshots / Скриншоты
+
+| Chat · Чат | Token statistics · Статистика токенов |
+|:---:|:---:|
+| [![Chat with a local model](assets/chat-ru.png)](assets/chat-ru.png) | [![Input tokens, cache and generation speed](assets/attachment-ru.png)](assets/attachment-ru.png) |
+| **Model profiles · Профили моделей** | **Context window · Окно контекста** |
+| [![Model selection and memory estimate](assets/models-ru.png)](assets/models-ru.png) | [![Context window and reply limit](assets/profiles-ru.png)](assets/profiles-ru.png) |
+| **Review edits · Согласование правок** | **Prompt library · Библиотека промптов** |
+| [![Review a proposed file edit](assets/edit-ru.png)](assets/edit-ru.png) | [![System prompt and saved prompts](assets/prompts-ru.png)](assets/prompts-ru.png) |
 
 <a id="english"></a>
 ## English
@@ -80,7 +90,9 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/vortallum
 <a id="build"></a>
 ## Build from source / Сборка из исходников
 
-Linux · Rust · Node.js + npm · Python 3.11+ · C/C++ · pkg-config · GTK 3 + WebKitGTK 4.1 development files
+**Rust + Tauri** · **Svelte + TypeScript**
+
+Linux · Rust toolchain · Node.js + npm · Python 3.11+ (build scripts / скрипты сборки) · C/C++ · pkg-config · GTK 3 + WebKitGTK 4.1 development files
 
 ```bash
 ./scripts/build.sh
