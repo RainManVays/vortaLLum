@@ -9,12 +9,12 @@
 
 **vortaLLum 0.7.0-rc.2 is a Linux desktop app for chatting with local language models (LLMs).** Choose a GGUF model and run it on your computer with llama.cpp or BigMoeOnEdge. In agent mode the model can explore your project and propose file edits for your approval. The MVP runs one local server and one active turn at a time. The desktop window uses Tauri 2, Svelte, TypeScript, Rust and SQLite.
 
-The local Linux release candidate ships as a Debian package and a thin AppImage. Both require GTK 3 and WebKitGTK 4.1 on a glibc 2.39+ system. The model server and GGUF files are external. Verify the adjacent SHA-256 file before running either package. [Installation](#rc-070) · [Acceptance and limitations](#release-readiness).
+**[Download the Linux x86-64 pre-release](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2)** as a Debian package or a thin AppImage. Both use GTK 3, WebKitGTK 4.1 and Zenity on a glibc 2.39+ system. Install a trusted local model server and GGUF files separately. The packages are unsigned. Download the matching `.sha256` file and verify the package before running it. [Installation](#rc-070) · [Acceptance and limitations](#release-readiness).
 
 ### Review the MVP
 
-1. On the prepared workstation, run `./vortallum.sh` from the checkout or open `vortaLLum.desktop`. For a new checkout, follow the [build steps](#build).
-2. On first launch, check hardware, choose a trusted local server executable, scan a folder with at least one complete GGUF and confirm a model and memory plan. The installer ships the client. Supply the server and weights separately. The review workstation has Qwen2.5 1.5B Instruct Q8 and llama.cpp CPU. Auto threads uses the available logical CPUs. Existing profiles keep their saved settings. Run `./vortallum.sh --setup` with the app closed to revisit setup. Send `Reply with a number. 2 + 2 = ?` to load it. Use **Models** to choose a different GGUF, engine or memory profile. The left side of the status bar opens diagnostics. The context counter on the right turns yellow at 75% and red at 90%.
+1. Launch the installed app with `vortallum` or run the AppImage. To build from source, follow the [build steps](#build) and launch `./vortallum.sh`.
+2. On first launch, check hardware, choose a trusted local server executable, scan a folder with at least one complete GGUF and confirm a model and memory plan. The installer ships the client. Supply the server and weights separately. The review workstation has Qwen2.5 1.5B Instruct Q8 and llama.cpp CPU. Auto threads uses the available logical CPUs. Existing profiles keep their saved settings. Start the application with `--setup` after closing it to revisit setup. Send `Reply with a number. 2 + 2 = ?` to load it. Use **Models** to choose a different GGUF, engine or memory profile. The left side of the status bar opens diagnostics. The context counter on the right turns yellow at 75% and red at 90%.
 3. For a repeatable file demonstration, choose **Models → Demo**, apply the selection, leave the project folder empty and switch to **Agent**. Send `Replace 42 with 43 in пример.txt`. Allow the read, review the diff and approve or deny the edit. The temporary example starts at 42 for every turn.
 4. **Selecting a project folder enables real file operations, including in Demo.** Use a disposable folder for review. In real inference mode the model chooses which tools to call. The default policy asks for each action. An optional read policy permits reading and searching within the chosen folder. Every write needs approval. An existing file must be read in the same turn before editing.
 5. Press **Stop** while waiting for permission, switch chats, search history with Ctrl+K and reopen the application. Starting a second copy brings the existing window forward, cancels the current turn and unloads its server. The next request loads the selected profile.
@@ -51,20 +51,26 @@ Use **Import and export** in the sidebar to save a conversation as vortaLLum JSO
 <a id="rc-070"></a>
 ### Кандидат 0.7.0-rc.2 для Linux
 
-**Для владельца и тестировщиков.** Целевая система — Linux Mint 22.3 x86-64. Проверка установки также охватывает чистую пользовательскую среду Ubuntu 24.04 amd64 в контейнере. Это локальная предварительная сборка для просмотра. Все четыре проверки [T18](#t18) пройдены. Пакеты этого выпуска распространяются без подписи, с контрольными суммами SHA-256. [Статус приёмки](#release-readiness) · [Результаты ревью и нагрузочных тестов](#qa-070) · [Установка и откат](#install).
+**[Скачать предварительный выпуск с GitHub](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2)** · 17 декабря 2026 года · Linux x86-64. Целевая система — Linux Mint 22.3. Установка, обновление и откат также проверены в контейнере Ubuntu 24.04. [Статус приёмки](#release-readiness) · [Результаты T18](#t18) · [Установка и откат](#install).
 
-В каталоге `target/packages` лежат два варианта одного клиента. Для каждого есть одноимённый файл с суффиксом `.sha256`. Закройте предыдущий экземпляр. Для проверки без установки выполните из корня проекта
+Скачайте один пакет и соответствующий файл SHA-256 в одну папку. Оба пакета поставляются без цифровой подписи. Сервер модели и веса GGUF устанавливаются отдельно.
+
+| Вариант | Пакет | Контрольная сумма |
+|---|---|---|
+| Запуск без установки | [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage) | [AppImage.sha256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256) |
+| Системная установка | [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb) | [DEB.sha256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb.sha256) |
+
+Закройте предыдущий экземпляр. Для запуска AppImage выполните в папке загрузки
 
 ```bash
-cd target/packages
 sha256sum --check vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256
 chmod +x vortaLLum-0.7.0-rc.2-x86_64.AppImage
 ./vortaLLum-0.7.0-rc.2-x86_64.AppImage
 ```
 
-Если FUSE недоступен, запустите тот же файл с `--appimage-extract-and-run`. Вариант AppImage содержит приложение, интерфейс, ярлык, значки и уведомления о лицензиях. Он использует системные glibc 2.39+, GTK 3, WebKitGTK 4.1 и Zenity. Серверы и веса GGUF устанавливаются отдельно. Обе поставки используют один профиль `$XDG_DATA_HOME/vortallum`, по умолчанию `~/.local/share/vortallum`. Перед испытанием с важной историей скопируйте этот каталог при закрытом приложении.
+Если FUSE недоступен, запустите тот же файл с `--appimage-extract-and-run`. Вариант AppImage содержит приложение, интерфейс, ярлык, значки и уведомления о лицензиях. Он использует системные glibc 2.39+, GTK 3, WebKitGTK 4.1 и Zenity. Обе поставки используют один профиль `$XDG_DATA_HOME/vortallum`, по умолчанию `~/.local/share/vortallum`. Перед испытанием с важной историей скопируйте этот каталог при закрытом приложении.
 
-Для системной установки из каталога пакетов выполните
+Для установки DEB выполните в папке загрузки
 
 ```bash
 sha256sum --check vortallum_0.7.0-rc.2_amd64.deb.sha256
@@ -258,9 +264,9 @@ vortallum
 ### Бэклог
 
 <a id="release-readiness"></a>
-#### Что осталось до первого публичного релиза Linux
+#### Что осталось до первого стабильного релиза Linux
 
-**Статус на 17 декабря 2026 года.** Подготовлен [0.7.0-rc.2 для локальной приёмки](#rc-070). Тег кандидата и контрольные суммы предназначены для сверки сборки. Владелец согласовал выпуск Linux без подписи пакетов. Оставшиеся проверки оборудования, установки и интерфейса приведены в таблице. [Результаты T18](#t18) · [Ревью и замеры предыдущего кандидата](#qa-070).
+**Статус на 17 декабря 2026 года.** Опубликован [кандидат 0.7.0-rc.2](#rc-070) из коммита `b52d610`. Оба пакета и файлы SHA-256 скачаны без авторизации и побайтово сверены с локальными оригиналами. Оставшиеся проверки оборудования, установки и интерфейса приведены в таблице. [Результаты T18](#t18) · [Ревью и замеры предыдущего кандидата](#qa-070).
 
 | Сценарии | Что проверено | Что осталось |
 |---|---|---|
@@ -269,7 +275,7 @@ vortallum
 | T11–T17 | Отказ и отмена, проверка изменённого файла, фрагментация SSE, вложения, восстановление и миграция SQLite, заполнение контекста, отложенные настройки и визуальные проверки в Chromium | Дополнить проверку на физическом дисплее с системным масштабом 150 %. |
 | T18 | [Пройдено 4 из 4](#t18) в 0.7.0-rc.2. HTML, команды из вложений, ссылки за пределы проекта и токены в диагностике | Закрыто. Проверки включены в тесты Rust, Chromium и приёмку пакетов. |
 | T19 | Расчёты и имитация отсутствующих показаний, нехватки RAM и видеопамяти, ошибок запуска | Реальная нехватка VRAM и автоматический режим под нагрузкой требуют отдельного прогона на GPU. |
-| T20 | Проверки пакетов, чистая установка, офлайн-ответ, обновление и откат с проверкой истории, завершение процессов, размеры и память | Проверка сборки на GitHub и проверка на чистом рабочем столе Mint. |
+| T20 | Сборка и тесты в GitHub Actions, установка пакетов в Ubuntu 24.04, офлайн-ответ, обновление и откат с проверкой истории, завершение процессов, размеры и память | Проверка на чистом рабочем столе Mint. |
 | T21 | Проверены 88 ключей на двух языках, отдельные действия мышью и клавиатурой, Esc и щелчок вне окна | Проверить каждое поле вручную в обоих языках, включая заблокированные поля и переключение движка. |
 
 В очередь следующих выпусков входят отладка в чате, PlantUML, передача изображений модели, автоматические резюме, эксперименты с NPU и перенос на другие ОС.
@@ -352,7 +358,7 @@ vortallum
 | 0.6.0 | Мастер первого запуска с четырьмя обязательными проверками | Чистый профиль, продолжение мастера, совместимость с прежними профилями |
 | Пакет 0.6.0 | [Установка, обновление и откат](#install) | T20, [восемь запусков без сети](#results) |
 
-**Открытые проверки.** Для T19 остаётся испытание при реальном исчерпании видеопамяти. Для T21 остаётся полный ручной обход всех сочетаний полей, языков и состояний движка. Для публичного выпуска остаются проверка лицензий зависимостей и установка на чистом рабочем столе Mint.
+**Открытые проверки.** Для T19 остаётся испытание при реальном исчерпании видеопамяти. Для T21 остаётся полный ручной обход всех сочетаний полей, языков и состояний движка. До стабильного выпуска остаются проверка лицензий зависимостей и установка на чистом рабочем столе Mint.
 
 <a id="deferred-checks"></a>
 <a id="t18"></a>
@@ -419,7 +425,9 @@ Tested on Linux Mint 22.3 x86-64 with Rust 1.100.1, Node.js 18.19.1, npm 9.2.0 a
 <a id="install"></a>
 ### Установка, обновление и откат
 
-После локальной сборки пакет находится в `target/packages/vortallum_0.7.0-rc.2_amd64.deb`, контрольная сумма — в соседнем файле `.deb.sha256`. Для установленного приложения нужны системные GTK 3 и WebKitGTK 4.1. Целевая система — Linux Mint 22.3 amd64 с glibc 2.39. Пакет содержит приложение, ярлык, значок, лицензию и журнал изменений. Серверы, веса и локальный каталог пресетов остаются внешними файлами. Владелец согласовал поставку DEB и AppImage без подписи для этого выпуска. Контрольная сумма позволяет проверить целостность.
+**Пакеты с GitHub.** [Скачайте и проверьте пакет](#rc-070). Перед обновлением сохраните предыдущий установочный файл и резервную копию профиля при закрытом приложении. Чтобы вернуться к прежней версии, запустите сохранённую AppImage или установите предыдущий DEB. На Ubuntu 24.04 проверены обновление rc.1 → rc.2, откат и повторная установка rc.2. Три тестовых диалога и черновик сохранились.
+
+**Локальная сборка.** Пакет находится в `target/packages/vortallum_0.7.0-rc.2_amd64.deb`, контрольная сумма — в соседнем файле `.deb.sha256`. Для установленного приложения нужны системные GTK 3 и WebKitGTK 4.1. Целевая система — Linux Mint 22.3 amd64 с glibc 2.39. Пакет содержит приложение, ярлык, значок, лицензию и журнал изменений. Серверы, веса и локальный каталог пресетов остаются внешними файлами. Для проверки целостности DEB и AppImage используются контрольные суммы SHA-256.
 
 Установка для текущего пользователя из корня проекта при наличии зависимостей и Python 3.11+. Положите файл контрольной суммы рядом с пакетом. Закройте работающее приложение перед обновлением.
 
@@ -434,9 +442,9 @@ python3 scripts/package.py install target/packages/vortallum_0.7.0-rc.2_amd64.de
 
 #### Сборка пакетов по тегу
 
-Для Linux добавлен сценарий `.github/workflows/linux.yml`. Он требует тег текущей версии, собирает приложение на Ubuntu 24.04, запускает проверки и сохраняет оба пакета и контрольные суммы в артефактах GitHub Actions. Права токена ограничены чтением репозитория. Сценарий ещё предстоит проверить на GitHub. Создание и публикация GitHub Release остаются отдельным шагом владельца.
+Для Linux добавлен сценарий `.github/workflows/linux.yml`. Он требует тег текущей версии, собирает приложение на Ubuntu 24.04, запускает проверки и сохраняет оба пакета и контрольные суммы в артефактах GitHub Actions. Права токена ограничены чтением репозитория. Для тега `v0.7.0-rc.2` прошли [сборка, тесты и упаковка на GitHub Actions](https://github.com/RainManVays/vortaLLum/actions/runs/50018829926). Сценарий запустили вручную через `workflow_dispatch`. Автоматический запуск при отправке тега ещё предстоит проверить. В GitHub Releases опубликованы пакеты, прошедшие локальную приёмку. Создание и публикация выпуска выполняются отдельно.
 
-В чистом каталоге с соответствующим тегом понадобятся `dpkg-dev` и `squashfs-tools`. Для AppImage используется [формат AppDir](https://docs.appimage.org/reference/appdir.html) и [среда запуска type 2](https://github.com/AppImage/type2-runtime) с [уведомлениями о лицензиях](https://github.com/AppImage/type2-runtime/blob/fedfad51acc2860b2916a1eef32ba4a500ff31ef/LICENSE). Сценарий сверяет SHA-256 среды до упаковки. Если закреплённый файл недоступен, возьмите локальную копию с тем же хешем или проверьте новую версию и обновите её идентификатор, хеш и лицензии.
+Для повторной сборки опубликованной версии откройте отдельную копию репозитория на теге `v0.7.0-rc.2`. Понадобятся `dpkg-dev` и `squashfs-tools`. Для AppImage используется [формат AppDir](https://docs.appimage.org/reference/appdir.html) и [среда запуска type 2](https://github.com/AppImage/type2-runtime) с [уведомлениями о лицензиях](https://github.com/AppImage/type2-runtime/blob/fedfad51acc2860b2916a1eef32ba4a500ff31ef/LICENSE). Сценарий сверяет SHA-256 среды до упаковки. Если закреплённый файл недоступен, возьмите локальную копию с тем же хешем или проверьте новую версию и обновите её идентификатор, хеш и лицензии.
 
 ```bash
 source scripts/env.sh
@@ -454,7 +462,7 @@ python3 scripts/appimage.py target/packages/vortallum_0.7.0-rc.2_amd64.deb --run
 <a id="release-plan"></a>
 ### План сборки и публикации в GitHub Releases
 
-**Цель** — один выпуск в [GitHub Releases](https://github.com/RainManVays/vortaLLum/releases) на версию с пакетами для проверенных платформ. Начать с работающей Linux-сборки. Windows и macOS подключать по мере готовности портов. Собственный Mac для сборки в CI не требуется. [Пример Tauri для GitHub Actions](https://v2.tauri.app/distribute/pipelines/github/) использует отдельные исполнители для трёх ОС.
+В [GitHub Releases](https://github.com/RainManVays/vortaLLum/releases) опубликован первый кандидат для Linux x86-64. Для каждой версии предусмотрен один выпуск с пакетами для проверенных платформ. Windows и macOS подключать по мере готовности портов. Собственный Mac для сборки в CI не требуется. [Пример Tauri для GitHub Actions](https://v2.tauri.app/distribute/pipelines/github/) использует отдельные исполнители для трёх ОС.
 
 | Цель | Способ сборки и проверки |
 |---|---|
