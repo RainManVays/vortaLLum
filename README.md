@@ -6,7 +6,7 @@ A Linux desktop app for chatting with local GGUF models, built with **Rust** and
 
 Настольное приложение на **Rust** и Tauri для чата с локальными моделями GGUF на Linux.
 
-[English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.3) · [MIT](LICENSE)
+[English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.4) · [MIT](LICENSE)
 
 ## Screenshots / Скриншоты
 
@@ -52,7 +52,7 @@ Use **Models** to choose a model for the current chat. In **Settings**, choose g
 <a id="install"></a>
 ## Installation / Установка
 
-**[0.7.0-rc.3](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.3) · Pre-release / Предварительная версия**
+**[0.7.0-rc.4](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.4) · Pre-release / Предварительная версия**
 
 Linux x86-64 · glibc 2.39+ · GTK 3 · WebKitGTK 4.1 · Zenity
 
@@ -60,19 +60,19 @@ Download one package and its SHA-256 file to the same folder. Run the correspond
 
 Скачайте один пакет и его файл SHA-256 в одну папку. Выполните в ней команды для выбранного варианта. Оба пакета без цифровой подписи.
 
-### [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortallum_0.7.0-rc.3_amd64.deb) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortallum_0.7.0-rc.3_amd64.deb.sha256)
+### [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.4/vortallum_0.7.0-rc.4_amd64.deb) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.4/vortallum_0.7.0-rc.4_amd64.deb.sha256)
 
 ```bash
-sha256sum --check vortallum_0.7.0-rc.3_amd64.deb.sha256 && sudo apt install ./vortallum_0.7.0-rc.3_amd64.deb
+sha256sum --check vortallum_0.7.0-rc.4_amd64.deb.sha256 && sudo apt install ./vortallum_0.7.0-rc.4_amd64.deb
 vortallum
 ```
 
-### [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortaLLum-0.7.0-rc.3-x86_64.AppImage) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortaLLum-0.7.0-rc.3-x86_64.AppImage.sha256)
+### [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.4/vortaLLum-0.7.0-rc.4-x86_64.AppImage) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.4/vortaLLum-0.7.0-rc.4-x86_64.AppImage.sha256)
 
 ```bash
-sha256sum --check vortaLLum-0.7.0-rc.3-x86_64.AppImage.sha256 &&
-  chmod +x vortaLLum-0.7.0-rc.3-x86_64.AppImage &&
-  ./vortaLLum-0.7.0-rc.3-x86_64.AppImage
+sha256sum --check vortaLLum-0.7.0-rc.4-x86_64.AppImage.sha256 &&
+  chmod +x vortaLLum-0.7.0-rc.4-x86_64.AppImage &&
+  ./vortaLLum-0.7.0-rc.4-x86_64.AppImage
 ```
 
 Without FUSE, add `--appimage-extract-and-run` to the launch command.

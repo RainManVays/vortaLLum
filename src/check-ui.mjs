@@ -599,6 +599,10 @@ checks: try {
               })
               return { run_id: args.run_id }
             }
+            if (args.text === 'Test Bash') {
+              send(1, args.run_id, { name: 'run_bash', arguments: { command: 'pwd' }, workspace: '/tmp/notes' })
+              return { run_id: args.run_id }
+            }
             send(
               1,
               args.run_id,
@@ -622,10 +626,14 @@ checks: try {
             if (!settle(args.run_id, false)) send(6, args.run_id, { status: 'cancelled' })
             return
           case 'decide_tool':
+            if (args.full_chat) {
+              if (!args.allow || args.always) throw Error('Invalid full chat decision')
+              chat.settings.policy = 'full'
+            }
             if (args.always && args.allow)
               window.grants = [{ name: 'read_file', count: 1, scopes: [{ kind: 'folder' }] }]
             send(2, args.run_id, {
-              decision: args.always ? 'allow_always' : args.allow ? 'allow_once' : 'deny',
+              decision: args.full_chat ? 'allow_all' : args.always ? 'allow_always' : args.allow ? 'allow_once' : 'deny',
             })
             send(3, args.run_id, { status: args.allow ? 'ok' : 'denied' })
             send(4, args.run_id)

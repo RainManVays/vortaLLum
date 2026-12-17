@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CheckCircle2, FilePenLine, FileText, ShieldCheck, XCircle, LoaderCircle } from 'lucide-svelte'
+  import type { ToolDecision } from './contract'
   import type { T } from './help'
   import { fileResultLabel, visible, statusLabel, purpose } from './toolInfo.svelte'
 
@@ -28,7 +29,7 @@
     runner?: string
     code?: string
     decision?: string
-    decide?: (allow: boolean, always?: boolean) => void
+    decide?: (choice: ToolDecision) => void
   } = $props()
   const pending = $derived(status === 'pending' && !!decide)
   const busy = $derived(status === 'executing')
@@ -101,6 +102,9 @@
         </p>
       {/if}
       {#if decision === 'allow_once'}<p class="sub">{t('Разрешено один раз', 'Allowed once')}</p>
+      {:else if decision === 'allow_all'}<p class="sub">
+          {t('Включён полный доступ для этого чата', 'Full access enabled for this chat')}
+        </p>
       {:else if decision === 'allow_always'}<p class="sub">
           {t('Разрешение сохранено в этом чате', 'Permission saved in this chat')}
         </p>
@@ -178,12 +182,16 @@
   </details>
   {#if pending && decide}
     <footer>
-      <button type="button" onclick={() => decide?.(false)}>{t('Отклонить', 'Deny')}</button>
-      <button type="button" class="save-grant" disabled={missingCode} onclick={() => decide?.(true, true)}>
+      <button type="button" onclick={() => decide?.('deny')}>{t('Отклонить', 'Deny')}</button>
+      <button type="button" class="save-grant" disabled={missingCode} onclick={() => decide?.('always')}>
         {permanent} · {name}
       </button>
-      <button type="button" class="primary" disabled={missingCode} onclick={() => decide?.(true)}>
+      <button type="button" class="primary" disabled={missingCode} onclick={() => decide?.('once')}>
         <ShieldCheck />{diff && !preview ? t('Применить правку один раз', 'Apply edit once') : t('Разрешить один раз', 'Allow once')}
+      </button>
+      <button type="button" class="full-chat" disabled={missingCode} onclick={() => decide?.('full_chat')}>
+        <strong>{t('Разрешить всё в этом чате', 'Allow all tools in this chat')}</strong>
+        <span>{t('Полный доступ, включая команды и сеть. Сохранится после перезапуска.', 'Full access includes commands and web requests. Stays on after restart.')}</span>
       </button>
     </footer>
   {/if}
@@ -261,6 +269,17 @@
     padding: 10px 12px;
     border-top: 1px solid var(--border-1);
   }
+  .full-chat {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    height: auto;
+    gap: 4px 10px;
+    padding-block: 6px;
+  }
+  .full-chat span {
+    font-size: 0.9em;
+  }
+  .full-chat,
   .save-grant {
     white-space: normal;
     overflow-wrap: anywhere;

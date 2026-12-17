@@ -299,6 +299,7 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
                     | "auto"
                     | "allow_once"
                     | "allow_always"
+                    | "allow_all"
                     | "saved"
                     | "approve"
                     | "full"

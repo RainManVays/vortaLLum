@@ -19,7 +19,7 @@
   import logo from '../src-tauri/icons/icon.png'
   import { locale } from './help'
   import { api, errorHint, engineName, modeName, modelName, memory } from './backend'
-  import type { Profiles, Settings, Chat, Bootstrap, Status, Model, AppEvent } from './contract'
+  import type { Profiles, Settings, Chat, Bootstrap, Status, Model, AppEvent, ToolDecision } from './contract'
   import { batchedEvents, currentEvent, event, type Run } from './run'
   import { Session, rememberPosition, lastPosition, type Position, draftWriter } from './session.svelte'
   import Conversation from './Conversation.svelte'
@@ -641,6 +641,9 @@
   async function receive(e: AppEvent) {
     if (!run) return
     if (!event(run, e)) return
+    if (e.kind === 'tool.decided' && e.payload.decision === 'allow_all' && chat?.id === run.chat) {
+      chat.settings.policy = 'full'
+    }
     // A new engine snapshot must not inherit the previous model's plan or expert mode.
     if (e.kind === 'model.state' && (e.payload.engine || e.payload.state === 'empty')) status = e.payload
     else if (e.kind === 'model.state' || e.kind === 'metrics.sample') status = { ...status, ...e.payload }
@@ -735,12 +738,18 @@
       report(e)
     }
   }
-  async function decide(call_id: string, allow: boolean, always = false) {
+  async function decide(call_id: string, choice: ToolDecision) {
     const call = run?.calls.find((c) => c.call_id === call_id)
     if (!run || !call || call.status !== 'pending') return
     call.status = 'executing'
     try {
-      await api('decide_tool', { run_id: run.id, call_id, allow, always })
+      await api('decide_tool', {
+        run_id: run.id,
+        call_id,
+        allow: choice !== 'deny',
+        always: choice === 'always',
+        full_chat: choice === 'full_chat',
+      })
     } catch (e) {
       if (!run?.calls.includes(call) || call.status !== 'executing' || call.decision) return
       call.status = 'pending'

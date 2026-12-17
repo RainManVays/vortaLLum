@@ -1,4 +1,5 @@
 // IPC v1. invoke('api', {op, args}) where args defaults to {}. Errors reject as strings.
+export type ToolDecision = 'deny' | 'once' | 'always' | 'full_chat'
 export interface Settings {
   preset: string
   engine: 'native' | 'bigmoe' | 'demo'
@@ -283,7 +284,7 @@ load_model {id,settings:Settings} -> {run_id:string} async
 unload_model {} -> null
 send_message {id,settings:Settings,text:string,attachment_ids:string[],run_id:string} -> {run_id:string} async, client UUID
 cancel_run {run_id} -> null
-decide_tool {run_id,call_id,allow:boolean,always?:boolean} -> null
+decide_tool {run_id,call_id,allow:boolean,always?:boolean,full_chat?:boolean} -> null
 tool_grants {id} -> {name,count,scopes:[{kind,path?,host?,runner?}]}[]
 revoke_tool_grants {id,name} -> null
 
@@ -291,7 +292,7 @@ listen('vortallum', (event)=> ... event.payload as AppEvent)
 fixtures/events.jsonl envelope; run.started, model.state {state}, message.delta and reasoning.delta
 {text,reset?:boolean}, tool.requested {call_id,name,arguments,diff?:string,auto?:boolean},
 tools.selected {tools,agent,demo,sent,sandbox} as in Message.tool_diagnostics,
-tool.decided {call_id,decision:'allow_once'|'allow_always'|'saved'|'read'|'approve'|'full'|'deny'}, tool.result {call_id,status,text,decision?},
+tool.decided {call_id,decision:'allow_once'|'allow_always'|'allow_all'|'saved'|'read'|'approve'|'full'|'deny'}, tool.result {call_id,status,text,decision?},
 run.finished {status:'completed'|'cancelled'|'failed',error?:string} also sent after load_model.
 Default native CPU Qwen2.5 1.5B. engine demo + workspace null = virtual пример.txt.
 */

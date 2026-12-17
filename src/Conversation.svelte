@@ -2,7 +2,7 @@
   import SkillPicker from './SkillPicker.svelte'
   import AccessMode from './AccessMode.svelte'
   import ChatActions from './ChatActions.svelte'
-  import type { SearchJump } from './contract'
+  import type { SearchJump, ToolDecision } from './contract'
   import { Pin, ChevronUp, ChevronDown } from 'lucide-svelte'
   import Transfer from './Transfer.svelte'
   import { onMount, tick, untrack } from 'svelte'
@@ -105,7 +105,7 @@
     answer: (call: string, value: string | null) => void
     profiles?: Profiles
     prompts: Profiles['prompts']
-    decide: (call: string, allow: boolean, always?: boolean) => void
+    decide: (call: string, choice: ToolDecision) => void
     model: string
     report: (e: unknown) => void
     history: () => void
@@ -647,7 +647,7 @@
                   diff={call.diff}
                   status={call.status}
                   result={call.text}
-                  decide={(allow, always) => decide(call.call_id, allow, always)}
+                  decide={(choice) => decide(call.call_id, choice)}
                 />
               {/each}
               {#if active.question}

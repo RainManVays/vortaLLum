@@ -104,5 +104,15 @@ export default async function check(page) {
     await button('Применить правку один раз', card).waitFor()
     await button('Отклонить', card).click()
     await card.waitFor({ state:'hidden' })
+    if (real) {
+      await access.click()
+      await mode('Approve')
+      await composer.locator('textarea').fill('Test Bash')
+      await button('Отправить').click()
+      await card.getByText('pwd', {exact:true}).waitFor()
+      await card.getByRole('button', {name:/Разрешить всё в этом чате.*команды и сеть/}).click()
+      await card.waitFor({ state:'hidden' })
+      await access.getByText('Полный доступ', {exact:true}).waitFor()
+    }
   }
 }

@@ -52,6 +52,14 @@ fn turn(s: &Arc<Service>, chat: &Value, settings: Value, text: &str, action: &st
                     assert!(p["diff"].is_string());
                 }
                 let mut a = json!({"run_id":id,"call_id":p["call_id"],"allow":action=="allow"});
+                if action == "full_chat" {
+                    a["full_chat"] = true.into();
+                    assert!(s.api("decide_tool", a.clone(), Arc::new(|_| {})).is_err());
+                    a["allow"] = true.into();
+                    a["always"] = true.into();
+                    assert!(s.api("decide_tool", a.clone(), Arc::new(|_| {})).is_err());
+                    a["always"] = false.into();
+                }
                 if action == "always" {
                     a["always"] = true.into();
                     assert!(s.api("decide_tool", a.clone(), Arc::new(|_| {})).is_err());
@@ -717,6 +725,51 @@ fn saved_tool_permissions_survive_restart_and_can_be_revoked() {
         json!({"id":chat["id"],"patch":{"settings":cfg}}),
     );
     assert_eq!(call(&s, "tool_grants", id), json!([]));
+}
+
+#[test]
+fn full_chat_decision_covers_the_current_turn_and_survives_restart() {
+    let dir = tempdir().unwrap();
+    let open = || Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let s = open();
+    let chat = &call(&s, "bootstrap", json!({}))["chat"];
+    let mut cfg = chat["settings"].clone();
+    cfg["engine"] = json!("demo");
+    cfg["agent"] = true.into();
+    cfg["workspace"] = json!(dir.path());
+    let path = dir.path().join("пример.txt");
+    fs::write(&path, "42\n").unwrap();
+    let events = turn(&s, chat, cfg, "Замени 42 на 43 в пример.txt", "full_chat");
+    let decisions: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "tool.decided")
+        .map(|e| e["payload"]["decision"].as_str().unwrap())
+        .collect();
+    assert_eq!(decisions, ["allow_all", "full"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), "43\n");
+    drop(s);
+    let s = open();
+    let id = json!({"id":chat["id"]});
+    let mut saved = call(&s, "read_chat", id.clone())["settings"].clone();
+    assert_eq!(saved["policy"], "full");
+    saved["engine"] = json!("demo");
+    assert_eq!(call(&s, "tool_grants", id), json!([]));
+    let events = turn(&s, chat, saved.clone(), "Прочитай пример.txt", "deny");
+    assert!(events
+        .iter()
+        .any(|e| e["kind"] == "tool.decided" && e["payload"]["decision"] == "full"));
+    let other = call(&s, "create_chat", json!({"settings":saved}));
+    assert_eq!(other["settings"]["policy"], "ask_each");
+    saved["policy"] = json!("ask_each");
+    call(
+        &s,
+        "edit_chat",
+        json!({"id":chat["id"],"patch":{"settings":saved}}),
+    );
+    let events = turn(&s, chat, saved, "Прочитай пример.txt", "deny");
+    assert!(events
+        .iter()
+        .any(|e| e["kind"] == "tool.decided" && e["payload"]["decision"] == "deny"));
 }
 
 #[test]

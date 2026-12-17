@@ -538,10 +538,16 @@ impl Service {
                     run.answer(field(&args, "call_id")?, true, value.clone())
                 } else {
                     let allow = args["allow"].as_bool().ok_or("invalid_config: allow")?;
-                    let choice = match args.get("always") {
-                        None | Some(Value::Bool(false)) => json!(allow),
-                        Some(Value::Bool(true)) if allow => json!("always"),
-                        _ => return Err("invalid_config: always".into()),
+                    let flag = |name: &str| match args.get(name) {
+                        None => Ok(false),
+                        Some(Value::Bool(v)) => Ok(*v),
+                        _ => Err(format!("invalid_config: {name}")),
+                    };
+                    let choice = match (allow, flag("always")?, flag("full_chat")?) {
+                        (_, false, false) => json!(allow),
+                        (true, true, false) => json!("always"),
+                        (true, false, true) => json!("full_chat"),
+                        _ => return Err("invalid_config: approval".into()),
                     };
                     run.answer(field(&args, "call_id")?, false, choice)
                 }
@@ -670,12 +676,23 @@ impl Service {
         });
         *active = Some(run.clone());
         let this = self.clone();
+        let initial_policy = settings["policy"].clone();
+        let initial_workspace = settings["workspace"].clone();
         let generation = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         let worker = thread::Builder::new().name("chat".into()).spawn(move || {
             let slot = ActiveTurn(&this);
             let log = this.log(json!(run.chat), run.id.clone());
             let mut seq = 0u64;
             let mut emit = |kind: &str, payload: Value| {
+                if kind == "tool.decided" && payload["decision"] == "allow_all" {
+                    // A previously queued preference edit must not undo the
+                    // new decision or transfer it to a different directory.
+                    if let Deferred::Pending { settings, .. } = &mut *run.deferred.lock().unwrap() {
+                        if settings["workspace"] == initial_workspace && settings["policy"] == initial_policy {
+                            settings["policy"] = json!("full");
+                        }
+                    }
+                }
                 if (kind == "tool.requested" && payload["auto"] != true)
                     || kind == "question.requested"
                 {
@@ -920,6 +937,7 @@ impl Service {
             &mut |call| match run.wait(call) {
                 Value::Bool(true) => Approval::Once,
                 Value::String(s) if s == "always" => Approval::Always,
+                Value::String(s) if s == "full_chat" => Approval::FullChat,
                 _ => Approval::Deny,
             },
             if demo { None } else { Some(&mut generate) },

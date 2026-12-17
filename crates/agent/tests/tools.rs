@@ -25,6 +25,38 @@ fn changes(dry_run: bool) -> Value {
 }
 
 #[test]
+#[ignore = "Requires bubblewrap with user namespaces and the Bash and Python runners"]
+fn full_chat_from_auto_edit_runs_bash_python_and_file_tools_after_one_prompt() {
+    let (dir, db, mut req) = setup();
+    req["settings"] = json!({"workspace":dir.path(),"policy":"approve","tools":tool_names()});
+    fs::write(dir.path().join("file.txt"), "42").unwrap();
+    let mut prompts = Vec::new();
+    let mut decisions = Vec::new();
+    let mut count = 0;
+    db.run_with_approval(req, &AtomicBool::new(false), &mut |event, data| {
+        if event == "tool.decided" {
+            decisions.push(data["decision"].as_str().unwrap().to_owned());
+        }
+        if event == "tool.result" {
+            assert_eq!(data["status"],"ok","{data}");
+        }
+    }, &mut |id| {
+        prompts.push(id.to_owned());
+        vortallum_agent::Approval::FullChat
+    }, Some(&mut |_, _| {
+        count += 1;
+        Ok(match count {
+            1 => json!({"role":"assistant","tool_calls":[call("bash","run_bash",json!({"command":"pwd"})),call("python","run_python",json!({"code":"print(42)"}))]}),
+            2 => json!({"role":"assistant","tool_calls":[call("other","run_bash",json!({"command":"ls"})),call("file","read_file",json!({"path":"file.txt"}))]}),
+            _ => json!({"role":"assistant","content":"done"}),
+        })
+    }), &mut |_| None).unwrap();
+    assert_eq!(prompts, ["bash"]);
+    assert_eq!(decisions, ["allow_all", "full", "full", "full"]);
+    assert_eq!(db.chat_settings("s").unwrap()["policy"], "full");
+}
+
+#[test]
 fn glob_and_multi_read_then_preview_and_approve_atomic_edit() {
     let (dir, db, mut req) = setup();
     req["settings"]["policy"] = "read".into();

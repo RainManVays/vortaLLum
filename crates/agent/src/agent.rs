@@ -363,6 +363,7 @@ impl Store {
             emit,
             decide,
             answer,
+            full_chat: false,
             history: history.messages,
             omitted: history.omitted,
             diagnostics,
@@ -445,6 +446,7 @@ struct Turn<'a> {
     cancel: &'a AtomicBool,
     emit: &'a mut dyn FnMut(&str, Value),
     decide: &'a mut dyn FnMut(&str) -> Approval,
+    full_chat: bool,
     answer: &'a mut dyn FnMut(&str) -> Option<String>,
     history: Vec<Value>,
     omitted: u64,
@@ -688,7 +690,11 @@ impl Turn<'_> {
                 .ok_or("workspace_required")?
                 .preview(&call.name, &call.args)
         };
-        let policy = registry::permission(&call.name, &self.request["settings"]);
+        let policy = if self.full_chat {
+            "full"
+        } else {
+            registry::permission(&call.name, &self.request["settings"])
+        };
         let by_policy = matches!(policy, "read" | "approve" | "full");
         let grant = if !by_policy && preview.is_ok() {
             Some(Grant::new(
@@ -747,6 +753,7 @@ impl Turn<'_> {
                     Approval::Once if auto => policy,
                     Approval::Once => "allow_once",
                     Approval::Always => "allow_always",
+                    Approval::FullChat => "allow_all",
                     Approval::Deny => "deny",
                 };
                 outcome_decision = Some(decision);
@@ -768,9 +775,25 @@ impl Turn<'_> {
                     if choice == Approval::Always {
                         check_cancel(self.cancel)?;
                         grant.as_ref().ok_or("stale_decision")?.save(tx)?;
+                    } else if choice == Approval::FullChat {
+                        check_cancel(self.cancel)?;
+                        // Commit the policy with the pending decision. Retain the
+                        // original run settings for the audit trail.
+                        let changed = tx.execute(
+                            "UPDATE chats SET settings=json_set(settings,'$.policy','full')
+                             WHERE id=(SELECT chat_id FROM runs WHERE id=?1 AND status='active')
+                               AND json_extract(settings,'$.workspace') IS ?2",
+                            params![self.run, self.request["workspace"].as_str()],
+                        )?;
+                        if changed != 1 {
+                            return Err("stale_decision".into());
+                        }
                     }
                     Ok(())
                 })?;
+                if choice == Approval::FullChat {
+                    self.full_chat = true;
+                }
                 (self.emit)("tool.decided", json!({"call_id":id,"decision":decision}));
                 if allow && self.cancel.load(Ordering::Acquire) {
                     ("cancelled", "Cancelled before execution.".to_string())

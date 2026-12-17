@@ -8,6 +8,7 @@ pub enum Approval {
     Deny,
     Once,
     Always,
+    FullChat,
 }
 
 pub(super) fn migrate(tx: &Transaction) -> Result<()> {
