@@ -44,7 +44,8 @@
     if (event.target instanceof Element && event.target.closest('.help') && event.target !== button) return
     clearTimeout(timer)
     timer = setTimeout(async () => {
-      if (modal.open || !button.isConnected) return
+      const openDialog = document.querySelector('dialog[open]')
+      if (modal.open || !button.isConnected || (openDialog && !openDialog.contains(button))) return
       peek = true
       await tick()
       if (!tip || !peek || !tip.isConnected) return
@@ -65,6 +66,18 @@
       peek = false
     })
   }
+  $effect(() => {
+    if (!peek) return
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || modal.open) return
+      if (e.target instanceof Element && e.target.closest('dialog[open]') && !button.closest('dialog[open]'))
+        return
+      e.preventDefault()
+      hide()
+    }
+    window.addEventListener('keydown', dismiss, true)
+    return () => window.removeEventListener('keydown', dismiss, true)
+  })
   onMount(() => {
     const group = button.closest<HTMLElement>('.field,[data-help-trigger]')
     const trigger = group?.querySelector('.help') === button ? group : button
@@ -134,10 +147,10 @@
 </dialog>
 
 <style>
-  .help {
-    width: 23px;
-    height: 23px;
-    min-height: 23px;
+  button.icon.help {
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
     color: var(--text-3);
   }
   .tip {

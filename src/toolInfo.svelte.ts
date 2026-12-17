@@ -2,6 +2,16 @@ import { api } from './backend'
 import type { Settings, CustomTool, ToolDiagnostics, ToolSnapshot, ToolStatus } from './contract'
 import type { T } from './help'
 
+export type GrantScope = {
+  kind: string
+  path?: string
+  runner?: string
+  host?: string
+}
+export type Grant = { name: string; count: number; scopes?: GrantScope[] }
+// Both the composer and the settings page can stay mounted after revocation.
+export const grantChanges = $state({ revision: 0 })
+
 // A response only applies to the inputs from which it was requested. In particular,
 // a slow sandbox probe must not overwrite a newer workspace or profile selection.
 export function monitorTools(inputs: () => { settings: Settings; tools_catalog: CustomTool[] } | null) {
@@ -87,7 +97,9 @@ export function reasons(t: T, row: ToolSnapshot) {
 
 export function permission(t: T, row: ToolSnapshot) {
   return {
-    allow_once: t('С подтверждением', 'Requires approval'),
+    allow_once: t('Ask · с учётом разрешений', 'Ask · saved permissions apply'),
+    approve: 'Approve',
+    full: 'Full access',
     read: t('Чтение без запроса', 'Read without approval'),
     auto: t('Автоматически', 'Automatic'),
     answer: t('Запрос ответа', 'Asks for a reply'),
@@ -114,8 +126,8 @@ export function access(t: T, row: ToolStatus) {
 
 export function codeNotice(t: T) {
   return t(
-    'Каждый запуск требует подтверждения. Код может читать всю папку проекта в /work, включая скрытые файлы. Bubblewrap блокирует запись в проект и доступ к сети. Лимит 30 с. Модель получает вывод программы.',
-    'Each run requires approval. Code can read the entire project folder at /work, including hidden files. Bubblewrap blocks project writes and network access. Timeout 30 s. The model receives the output.',
+    'Запуск зависит от прав чата и сохранённых разрешений. Код может читать всю папку проекта в /work, включая скрытые файлы. Bubblewrap блокирует запись в проект и доступ к сети. Лимит 30 с. Модель получает вывод программы.',
+    'Runs follow the chat mode and saved permissions. Code can read the entire project folder at /work, including hidden files. Bubblewrap blocks project writes and network access. Timeout 30 s. The model receives the output.',
   )
 }
 
@@ -123,8 +135,8 @@ export function toolNotice(t: T, name: string) {
   if (name.startsWith('custom_') || ['run_bash', 'run_python'].includes(name)) return codeNotice(t)
   if (['fetch_url', 'download_file', 'web_search'].includes(name))
     return t(
-      'Каждый запрос требует подтверждения. Поиск передаёт запрос на html.duckduckgo.com. Только HTTPS на порту 443, переходы по редиректам отключены. До 2 МиБ на ответ, до 64 КиБ текста для модели. Загрузка создаёт новый файл.',
-      'Each request requires approval. Search sends queries to html.duckduckgo.com. HTTPS on port 443 only, redirects blocked. Up to 2 MiB per response, 64 KiB of text returned to the model. Downloads create new files.',
+      'Запросы зависят от прав чата и сохранённых разрешений. Поиск передаёт запрос на html.duckduckgo.com. Только HTTPS на порту 443, переходы по редиректам отключены. До 2 МиБ на ответ, до 64 КиБ текста для модели. Загрузка создаёт новый файл.',
+      'Requests follow the chat mode and saved permissions. Search sends queries to html.duckduckgo.com. HTTPS on port 443 only, redirects blocked. Up to 2 MiB per response, 64 KiB of text returned to the model. Downloads create new files.',
     )
   if (name === 'todowrite')
     return t(
@@ -138,8 +150,8 @@ export function toolNotice(t: T, name: string) {
     )
   if (['apply_changes', 'replace_in_file', 'write_file'].includes(name))
     return t(
-      'Перед записью проверьте и подтвердите изменения. Лимит файла для правок — 64 КиБ. Существующий файл агент должен целиком прочитать в текущем ходе.',
-      'Review and approve edits before writing. Files are limited to 64 KiB for editing. The agent must read the entire existing file in this turn first.',
+      'Запись может пройти автоматически при наличии разрешения. Лимит файла для правок — 64 КиБ. Существующий файл агент должен целиком прочитать в текущем ходе.',
+      'Authorized edits can run automatically. Files are limited to 64 KiB for editing. The agent must read the entire existing file in this turn first.',
     )
   const paths = t(
     'Пути отсчитываются от папки проекта. Скрытые пути и символические ссылки исключены.',

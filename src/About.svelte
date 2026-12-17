@@ -8,7 +8,7 @@
   import { api } from './backend'
   import { copy } from './markdown'
 
-  let { t }: { t: T } = $props()
+  let { t, reportOnly = false }: { t: T; reportOnly?: boolean } = $props()
   const files = { 'CHANGELOG.md': changes, LICENSE: license }
   let opened = $state<keyof typeof files>('CHANGELOG.md')
   let dialog: HTMLDialogElement
@@ -44,11 +44,12 @@
       const path = await api<string | null>('save_diagnostic_report', { report })
       if (path) status = t('Сохранено в ', 'Saved to ') + path
     } catch (e) {
-      status = String(e) === 'target_exists'
-        ? t('Файл уже существует. Выберите другое имя.', 'File exists. Choose another name.')
-        : String(e) === 'stale_decision'
-          ? t('Откройте отчёт заново.', 'Reopen the report.')
-          : t('Не удалось сохранить отчёт', 'Could not save report')
+      status =
+        String(e) === 'target_exists'
+          ? t('Файл уже существует. Выберите другое имя.', 'File exists. Choose another name.')
+          : String(e) === 'stale_decision'
+            ? t('Откройте отчёт заново.', 'Reopen the report.')
+            : t('Не удалось сохранить отчёт', 'Could not save report')
     } finally {
       busy = false
     }
@@ -57,8 +58,14 @@
   function dismiss(event: MouseEvent) {
     const target = event.currentTarget as HTMLDialogElement
     const box = target.getBoundingClientRect()
-    if (event.target === target && (event.clientX < box.left || event.clientX > box.right ||
-        event.clientY < box.top || event.clientY > box.bottom)) target.close()
+    if (
+      event.target === target &&
+      (event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom)
+    )
+      target.close()
   }
 
   function open(file: keyof typeof files) {
@@ -68,49 +75,63 @@
   }
 </script>
 
-<div class="identity row">
-  <img src={logo} alt="" width="44" height="44" />
-  <div>
-    <h2>vortaLLum</h2>
-    <span class="sub">{t('Версия', 'Version')} {buildInfo.version}</span>
+{#if !reportOnly}
+  <div class="identity row">
+    <img src={logo} alt="" width="44" height="44" />
+    <div>
+      <h2>vortaLLum</h2>
+      <span class="sub">{t('Версия', 'Version')} {buildInfo.version}</span>
+    </div>
   </div>
-</div>
-<dl>
-  <div>
-    <dt>{t('Дата сборки', 'Build date')}</dt>
-    <dd><time datetime={buildInfo.date}>{buildInfo.date.slice(0, 19).replace('T', ' ')} UTC</time></dd>
+  <dl>
+    <div>
+      <dt>{t('Дата сборки', 'Build date')}</dt>
+      <dd><time datetime={buildInfo.date}>{buildInfo.date.slice(0, 19).replace('T', ' ')} UTC</time></dd>
+    </div>
+    <div>
+      <dt>{t('Коммит', 'Commit')}</dt>
+      <dd>{commit}</dd>
+    </div>
+  </dl>
+  <div class="row actions">
+    <button type="button" onclick={async () => (copied = await copy(details))}>
+      {#if copied}<Check />{:else}<Copy />{/if}
+      {t('Копировать сведения', 'Copy details')}
+    </button>
+    <span role="status" class="sub">
+      {#if copied === true}{t('Скопировано', 'Copied')}
+      {:else if copied === false}{t('Ошибка копирования', 'Copy failed')}{/if}
+    </span>
   </div>
-  <div>
-    <dt>{t('Коммит', 'Commit')}</dt>
-    <dd>{commit}</dd>
+  <div class="row actions">
+    <button type="button" aria-haspopup="dialog" onclick={() => open('CHANGELOG.md')}
+      ><FileText />CHANGELOG.md</button
+    >
+    <button type="button" aria-haspopup="dialog" onclick={() => open('LICENSE')}><FileText />LICENSE</button>
+    {@render reportButton()}
   </div>
-</dl>
-<div class="row actions">
-  <button type="button" onclick={async () => (copied = await copy(details))}>
-    {#if copied}<Check />{:else}<Copy />{/if}
-    {t('Копировать сведения', 'Copy details')}
-  </button>
-  <span role="status" class="sub">
-    {#if copied === true}{t('Скопировано', 'Copied')}
-    {:else if copied === false}{t('Ошибка копирования', 'Copy failed')}{/if}
-  </span>
-</div>
-<div class="row actions">
-  <button type="button" aria-haspopup="dialog" onclick={() => open('CHANGELOG.md')}
-    ><FileText />CHANGELOG.md</button
-  >
-  <button type="button" aria-haspopup="dialog" onclick={() => open('LICENSE')}><FileText />LICENSE</button>
+{:else}
+  {@render reportButton()}
+{/if}
+
+{#snippet reportButton()}
   <button type="button" aria-haspopup="dialog" disabled={busy} onclick={diagnose}><FileText />{title}</button>
-</div>
+{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (native Esc) -->
 <dialog bind:this={preview} aria-label={title} onclick={dismiss}>
   <header>
     <h2>{title}</h2>
-    <button class="icon" type="button" aria-label={t('Закрыть', 'Close')} onclick={() => preview.close()}><X /></button>
+    <button class="icon" type="button" aria-label={t('Закрыть', 'Close')} onclick={() => preview.close()}
+      ><X /></button
+    >
   </header>
-  <p>{t('Отчёт сохраняется локально. Переписка, пути к файлам и журналы в него не входят.',
-        'Saved locally. Messages, file paths and logs are excluded.')}</p>
+  <p>
+    {t(
+      'Отчёт сохраняется локально. Переписка, пути к файлам и журналы в него не входят.',
+      'Saved locally. Messages, file paths and logs are excluded.',
+    )}
+  </p>
   {#if report}
     <pre>{report}</pre>
     <button type="button" disabled={busy} onclick={save}>{t('Сохранить JSON', 'Save JSON')}</button>

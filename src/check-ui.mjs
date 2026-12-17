@@ -39,6 +39,32 @@ checks: try {
     .split('\n')
     .map((line) => JSON.parse(line))
   await page.addInitScript((events) => {
+    // UX-24. Use the same theme tokens in the Chromium and WebKitGTK tests.
+    window.readFieldContrast = (mode) => {
+      const root = document.documentElement
+      const previous = root.dataset.theme
+      const luminance = (key) => {
+        const hex = getComputedStyle(root).getPropertyValue(key).trim()
+        if (!/^#[a-f0-9]{6}$/i.test(hex)) throw Error('Expected hex theme color for ' + key)
+        const [r, g, b] = hex
+          .slice(1)
+          .match(/../g)
+          .map((pair) => {
+            const c = parseInt(pair, 16) / 255
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+          })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      root.dataset.theme = mode
+      try {
+        const border = luminance('--field-border')
+        const background = luminance('--surface-3')
+        return (Math.max(border, background) + 0.05) / (Math.min(border, background) + 0.05)
+      } finally {
+        if (previous === undefined) delete root.dataset.theme
+        else root.dataset.theme = previous
+      }
+    }
     const tool_names = [
       'read_file',
       'read_multiple_files',
@@ -87,6 +113,7 @@ checks: try {
       gpu_layers: null,
       gpu_expert_mib: null,
       ram_expert_mib: null,
+      ram_limit_mib: null,
       moe_stream: false,
       vram_target_mib: 10240,
       reserve_mib: 384,
@@ -208,6 +235,7 @@ checks: try {
         if (listener.event === 'tauri://drag-drop') listener.handler({ payload: { paths } })
     }
     let attachmentId = 0
+    window.ipcCalls = []
     window.selectedFiles = []
     function send(index, run_id, extra = {}) {
       window.stream({
@@ -227,6 +255,8 @@ checks: try {
           listeners.set(++lastId, { event, handler })
           return lastId
         }
+        if (!window.stressOps && op)
+          window.ipcCalls.push({ op, args: JSON.parse(JSON.stringify(args ?? {})) })
         if (window.stressOps?.[op])
           return window.stressOps[op](args, {
             chat,
@@ -246,6 +276,9 @@ checks: try {
               preset: settings.preset,
               models_root: settings.models_root,
             }
+          case 'restart_setup':
+            wizard = { checked: 0, settings, paths: {}, server: null, models: [], hw: null, complete: false }
+            return
           case 'setup_finish':
             if (wizard.checked !== 4) throw Error('setup_incomplete')
             wizard = null
@@ -311,6 +344,15 @@ checks: try {
               warnings: window.lowRam ? ['ram_low'] : [],
               errors: [],
             }
+          case 'enabled_skills':
+            return [
+              {
+                name: 'appimage-packaging',
+                alias: 'appimage-packaging',
+                description: 'Сборка пакета для Linux',
+              },
+              { name: 'russian-text', alias: 'russian-text', description: 'Редактирование русского текста' },
+            ]
           case 'scan_skills':
             return {
               suggested: ['/local/skills'],
@@ -322,6 +364,11 @@ checks: try {
                 description: 'Example',
               })),
             }
+          case 'tool_grants':
+            return window.grants ?? []
+          case 'revoke_tool_grants':
+            window.grants = window.grants.filter((grant) => grant.name !== args.name)
+            return
           case 'tool_diagnostics': {
             const cfg = args.settings
             const tools = [...tool_names, ...(args.tools_catalog ?? []).map((t) => t.name)].map((name) => {
@@ -394,6 +441,14 @@ checks: try {
               throw Error('unreviewed import')
             return {
               hash: 'checked',
+              preview: {
+                title: 'Пример',
+                first: 1700000000,
+                last: 1700000800,
+                messages: 5,
+                files: 2,
+                bytes: 3945,
+              },
               total: 1,
               duplicates: 0,
               imported: 1,
@@ -544,7 +599,11 @@ checks: try {
               })
               return { run_id: args.run_id }
             }
-            send(1, args.run_id, { diff: '@@ -1 +1 @@\n-42\n+43' })
+            send(
+              1,
+              args.run_id,
+              args.text === 'Тест' ? { name: 'replace_in_file', diff: '@@ -1 +1 @@\n-42\n+43' } : {},
+            )
             return { run_id: args.run_id }
           case 'answer_question':
             if (args.call_id !== 'test' || args.answer !== 'SPEC') throw Error('wrong answer')
@@ -563,7 +622,11 @@ checks: try {
             if (!settle(args.run_id, false)) send(6, args.run_id, { status: 'cancelled' })
             return
           case 'decide_tool':
-            send(2, args.run_id, { decision: args.allow ? 'allow_once' : 'deny' })
+            if (args.always && args.allow)
+              window.grants = [{ name: 'read_file', count: 1, scopes: [{ kind: 'folder' }] }]
+            send(2, args.run_id, {
+              decision: args.always ? 'allow_always' : args.allow ? 'allow_once' : 'deny',
+            })
             send(3, args.run_id, { status: args.allow ? 'ok' : 'denied' })
             send(4, args.run_id)
             send(5, args.run_id)
@@ -615,6 +678,16 @@ checks: try {
     }
     await page.setViewportSize({ width: 1180, height: 760 })
   }
+  if (['chat', 'profile', 'shell', 'access'].includes(process.env.UI_UX)) {
+    const { default: check } = await import(`./check-${process.env.UI_UX}-ux.mjs`)
+    await page.goto('https://ui.local/')
+    await page.locator('.composer textarea').waitFor()
+    await check(page)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(externalRequests, [])
+    console.log('UX checks passed', process.env.UI_UX)
+    break checks
+  }
   if (process.env.UI_STRESS) {
     const { stress } = await import('./check-stress.mjs')
     await stress(page, Number(process.env.UI_STRESS))
@@ -641,6 +714,7 @@ checks: try {
   await page.getByText('Чем могу помочь?').waitFor()
   await page.evaluate(() => Object.assign(window.mockStatus, { state: 'error', error: 'out_of_memory' }))
   await page.getByRole('button', { name: /Вернуть рабочий профиль/ }).click()
+  await page.locator('.model-detail details.editor > summary').click()
   assert.equal(
     await page.getByRole('spinbutton', { name: 'Размер контекста', exact: true }).inputValue(),
     '4096',
@@ -672,6 +746,8 @@ checks: try {
   await page.evaluate(() => window.dropFiles(['/tmp/chat.json']))
   await click('Предпросмотр')
   await historyModal.getByText('Диалог готов к импорту').waitFor()
+  await historyModal.getByText('Пример', { exact: true }).waitFor()
+  await historyModal.getByText(/Сообщений · 5.*Вложений · 2/).waitFor()
   await capture('import-preview')
   await click('Импортировать')
   await historyModal.getByText('Диалог импортирован').waitFor()
@@ -686,7 +762,7 @@ checks: try {
   await historyModal.getByText(/Сохранено/).waitFor()
   await click('Готово')
   await click('Настройки')
-  const helper = page.getByRole('button', { name: 'Help Me', exact: true })
+  const helper = page.getByRole('button', { name: 'Спросить модель', exact: true })
   assert.ok(await helper.isDisabled())
   await click('Руководство')
   await page
@@ -713,8 +789,8 @@ checks: try {
       n_ctx: 8192,
     }),
   )
-  await click('Help Me')
-  const helpDialog = page.getByRole('dialog', { name: 'Help Me' })
+  await click('Спросить модель')
+  const helpDialog = page.getByRole('dialog', { name: 'Спросить модель' })
   await helpDialog.locator('textarea').fill('Как включить TRACE?')
   await click('Спросить')
   await helpDialog.getByText('Проверка помощи прошла.').waitFor()
@@ -757,16 +833,27 @@ checks: try {
   assert.equal(await ctx.inputValue(), '4096')
   await preset.selectOption('qwen2.5-1.5b-instruct-q8')
   assert.equal(await ctx.inputValue(), '8192')
+  await click('Движок и память')
+  const ramLimit = field('Лимит RAM сервера')
+  assert.equal(await ramLimit.inputValue(), '')
+  await ramLimit.fill('4096')
+  await capture('ram-limit')
+  await click('Общие')
+  assert.equal(await ramLimit.inputValue(), '')
+  await click('Для модели')
+  assert.equal(await ramLimit.inputValue(), '4096')
   await click('Промпты')
   const instruction = page.getByRole('textbox', { name: 'Системная инструкция' })
   await instruction.fill('Сохраняй форматирование')
   await page.getByRole('textbox', { name: 'Имя промпта' }).fill('Редактор')
   await click('Сохранить в библиотеку')
   await instruction.fill('Пиши кратко')
-  await click('Обновить')
+  await click('Записать из профиля')
+  await click('Заменить текст')
   await instruction.fill('Другая инструкция')
-  assert.equal(await page.locator('.library .preview').innerText(), 'Пиши кратко')
-  await click('Применить')
+  assert.equal(await page.locator('.library textarea').inputValue(), 'Пиши кратко')
+  await click('Вставить в профиль')
+  await click('Заменить текст')
   assert.equal(await instruction.inputValue(), 'Пиши кратко')
   await capture('prompts')
   await checkWidths('prompts')
@@ -817,6 +904,7 @@ checks: try {
   assert.deepEqual(profiles.skills.enabled, ['/local/skills/test/SKILL.md'])
   const own = profiles.overrides['qwen2.5-1.5b-instruct-q8']
   assert.equal(own.context, 8192)
+  assert.equal(own.ram_limit_mib, 4096)
   assert.equal(own.system, 'Пиши кратко')
   assert.equal(own.tools.includes('glob'), false)
   assert.equal(own.tools.includes('web_search'), true)
@@ -832,9 +920,34 @@ checks: try {
   assert.equal(await ctx.inputValue(), '8192')
   await click('Отмена')
   const composer = page.getByRole('textbox', { name: 'Сообщение' })
+  const picker = page.locator('#chat-skills')
+  await composer.fill('/')
+  await picker.getByText('/appimage-packaging').waitFor()
+  await capture('skill-picker')
+  await composer.press('ArrowDown')
+  await composer.press('Enter')
+  assert.equal(await composer.inputValue(), '/russian-text ')
+  await composer.pressSequentially('@пакет')
+  await picker.getByText('@appimage-packaging').waitFor()
+  await composer.press('Tab')
+  assert.equal(await composer.inputValue(), '/russian-text @appimage-packaging ')
+  await composer.fill('Используй @rus дальше')
+  await composer.evaluate((el) => {
+    el.setSelectionRange(14, 14)
+  })
+  await composer.press('s')
+  await picker.getByText('@russian-text').click()
+  assert.equal(await composer.inputValue(), 'Используй @russian-text дальше')
+  await composer.fill('@')
+  await picker.waitFor()
+  await composer.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+  await composer.fill('user@example.test https://localhost/a /tmp/sample')
+  assert.equal(await picker.count(), 0)
   await composer.fill('Тема')
   await page.getByRole('combobox', { name: 'Вставить промпт' }).selectOption({ label: 'Редактор' })
-  assert.equal(await composer.inputValue(), 'Тема\nПиши кратко')
+  await click('Вставить в курсор')
+  assert.equal(await composer.inputValue(), 'ТемаПиши кратко')
   await composer.fill('')
   await click('Промпты')
   assert.equal(await instruction.inputValue(), 'Пиши кратко')
@@ -851,6 +964,7 @@ checks: try {
   const sidebar = await page.locator('.list button').allInnerTexts()
   for (const [i, n] of [8192, 16384, 4096].entries())
     assert.ok(sidebar[i].includes('Контекст ' + n), sidebar[i])
+  await page.locator('.model-detail details.editor > summary').click()
   const threads = field('Потоки CPU')
   await threads.fill('4')
   await click('Авто · 16')
@@ -1006,7 +1120,8 @@ checks: try {
   assert.equal(await page.locator('.composer li').count(), 1)
   await page.evaluate(() => window.dropFiles(['/tmp/схема.png']))
   await preview.getByRole('checkbox').waitFor()
-  await choose.click()
+  await preview.getByRole('checkbox').check()
+  await click('Сохранить в черновике')
   await page.locator('.vision').waitFor()
   assert.ok(await page.getByRole('button', { name: 'Отправить' }).isDisabled())
   await composer.press('Enter')
@@ -1037,15 +1152,47 @@ checks: try {
   await choose.click()
   assert.equal(await page.locator('.composer li').count(), 3)
   await click('Агент')
+  const access = (mode) => page.locator('.composer').getByRole('button', { name: 'Права агента · ' + mode })
+  const selectMode = async (mode) => {
+    await page.getByRole('dialog', { name: 'Права агента' }).getByText(mode, { exact: true }).click()
+  }
+  await access('Ask').click()
+  await capture('agent-access')
+  await page.mouse.click(10, 180)
+  await page.getByRole('dialog', { name: 'Права агента' }).waitFor({ state: 'hidden' })
+  await access('Ask').click()
+  await selectMode('Approve')
+  await access('Approve').click()
+  await selectMode('Full access')
+  await click('Отмена')
+  await access('Approve').click()
+  await selectMode('Full access')
+  await capture('agent-confirm')
+  await click('Включить Full access')
+  await access('Full access').click()
+  await page.keyboard.press('Escape')
+  await access('Full access').click()
+  await selectMode('Ask')
+  await access('Ask').waitFor()
   await click('Прочитать файл')
+  await click('Заменить текст')
   await click('Отправить')
   await page.getByText('Нужно разрешение').waitFor()
   await capture('permission')
+  assert.ok(await access('Ask').isDisabled())
+  await page.locator('.tool.pending .save-grant').waitFor()
   assert.ok(await page.getByRole('button', { name: 'Вложения', exact: true }).isDisabled())
   await page.keyboard.press('Control+o')
   assert.equal(await preview.isVisible(), false)
-  await click('Разрешить один раз')
+  await page.locator('.tool.pending .save-grant').click()
   await page.getByText('В файле 42.').waitFor()
+  await click('Настройки')
+  await click('Агент и доступ')
+  await page.getByText('read_file · 1', { exact: true }).waitFor()
+  await click('Отозвать')
+  await page.getByText('Постоянные разрешения в этом чате').waitFor({ state: 'hidden' })
+  assert.deepEqual(await page.evaluate(() => window.grants), [])
+  await click('Отмена')
   assert.deepEqual(await page.evaluate(() => window.sent), ['1.txt', 'я test.txt', 'данные 2.txt'])
   assert.equal(await page.locator('.composer li').count(), 0)
   assert.equal(await page.locator('.thread .user li').count(), 3)
@@ -1110,8 +1257,8 @@ checks: try {
   const messageBox = page.getByRole('textbox', { name: 'Message', exact: true })
   await messageBox.fill('Overflow')
   await click('Send')
-  await click('Continue with a summary')
-  const summary = page.getByRole('textbox', { name: 'Summary', exact: true })
+  await click('Create chat with excerpt')
+  const summary = page.getByRole('textbox', { name: 'Excerpt', exact: true })
   assert.match(await summary.inputValue(), /Question answered/)
   await summary.fill('Short note')
   await click('Create draft')
@@ -1129,7 +1276,7 @@ checks: try {
   await click('Применить после ответа')
   await page.getByText('Настройки применятся после ответа.').waitFor()
   assert.equal(await page.evaluate(() => window.savedProfiles), undefined)
-  await click('Разрешить один раз')
+  await click('Применить правку один раз')
   await page.getByText('Настройки применены.').waitFor()
   assert.equal(await page.evaluate(() => window.savedProfiles.revision), 1)
   await sendExample()
@@ -1151,7 +1298,10 @@ checks: try {
     [120, ''],
   ]) {
     await page.evaluate((n) => window.usage(n), n)
-    assert.equal(await contextText(), 'Контекст' + n + '/8192')
+    assert.equal(
+      await contextText(),
+      (warning === 'red' ? 'Почтизаполнен' : warning ? 'Заполнено≥75%' : 'Контекст') + n + '/8192',
+    )
     assert.equal(
       await contextLine
         .locator('span')
@@ -1215,8 +1365,7 @@ checks: try {
           name + label + ' ' + JSON.stringify(result),
         )
       }
-      await page.keyboard.press('Tab')
-      assert(await page.locator('.brand:focus-visible').count())
+      assert(await page.locator('.composer textarea:focus').count())
       await screen('chat')
       await page.keyboard.press('Control+Comma')
       await ctx.waitFor()
@@ -1240,7 +1389,7 @@ checks: try {
       await page.getByText('Остановлено').waitFor()
       await composer.fill('Overflow')
       await click('Отправить')
-      await page.getByRole('button', { name: 'Продолжить с резюме' }).waitFor()
+      await page.getByRole('button', { name: 'Создать чат с отрывком' }).waitFor()
       await screen('error')
     }
   }
@@ -1325,6 +1474,10 @@ checks: try {
   await metrics.getByText('Выключена', { exact: true }).waitFor()
   for (const value of ['SSE', 'Сохранённый план', 'fits in memory', '128 МиБ', '0 МиБ'])
     assert((await metrics.innerText()).includes(value), value)
+  await click('Диагностический отчёт')
+  await reportDialog.locator('pre').waitFor()
+  await page.keyboard.press('Escape')
+  await reportDialog.waitFor({ state: 'hidden' })
   await capture('expert-diagnostics')
   await page.keyboard.press('Escape')
   await composer.fill('streaming_declined')
@@ -1346,7 +1499,7 @@ checks: try {
   assert.deepEqual(externalRequests, [])
   assert.deepEqual(errors, [])
   console.log(
-    'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, diagnostic report, BigMoeOnEdge telemetry, memory shortfall, logo, file cards, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',
+    'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, diagnostic report, BigMoeOnEdge telemetry, memory shortfall, logo, file cards, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, Ask / Approve / Full access, save and revoke, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',
   )
 } finally {
   await browser.close()

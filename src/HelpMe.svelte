@@ -13,11 +13,15 @@
     busy,
     section,
     draft,
+    trace,
+    onlogs,
   }: {
     t: T
     status: Status
     busy: boolean
     section: string
+    trace: boolean
+    onlogs: () => void
     draft: Settings
   } = $props()
   let modal: HTMLDialogElement
@@ -37,8 +41,8 @@
   let blocked = $derived(
     !ready
       ? t(
-          'Откройте «Модели», выберите пресет и нажмите «Загрузить».',
-          'Open Models, choose a preset and click Load.',
+          'Откройте «Модели», выберите пресет и нажмите «Выбрать и загрузить».',
+          'Open Models, choose a preset and click Choose and load.',
         )
       : busy
         ? t('Дождитесь завершения активного запроса.', 'Wait for the current request to finish.')
@@ -47,6 +51,7 @@
   let title = $derived(t('Руководство', 'Guide'))
   let chapters = $derived(guide?.manual(t) ?? [])
   let current = $derived(chapters.find((item) => item.id === section)?.title ?? section)
+  const askLabel = $derived(t('Спросить модель', 'Ask model'))
   const reasonId = $props.id()
   async function show(manual = false) {
     browsing = manual
@@ -130,32 +135,28 @@
 </script>
 
 <div class="helper">
-  <button
-    type="button"
-    class="plain"
-    aria-label="Help Me"
-    aria-haspopup="dialog"
-    aria-describedby={reasonId}
-    disabled={!!blocked || running}
-    title={blocked || t('Задать вопрос загруженной модели', 'Ask the loaded model')}
-    onclick={() => show()}
-  >
-    <MessageCircleQuestion />Help Me
+  <button type="button" class="plain" aria-haspopup="dialog" onclick={() => show(true)}>
+    <BookOpen />{title}
   </button>
   <button
     type="button"
-    class="icon"
-    aria-label={title}
+    class="plain"
     aria-haspopup="dialog"
-    {title}
-    onclick={() => show(true)}><BookOpen /></button
+    aria-describedby={reasonId}
+    aria-disabled={!!blocked || running}
+    title={blocked || t('Задать вопрос загруженной модели', 'Ask the loaded model')}
+    onclick={() => {
+      if (!blocked && !running) show()
+    }}
   >
+    <MessageCircleQuestion />{askLabel}
+  </button>
   <span class="hint sub" id={reasonId}>{blocked}</span>
 </div>
 
-<dialog bind:this={modal} aria-label={browsing ? title : 'Help Me'} onclose={stop}>
+<dialog bind:this={modal} aria-label={browsing ? title : askLabel} onclose={stop}>
   <header>
-    <h2>{browsing ? title : 'Help Me'}</h2>
+    <h2>{browsing ? title : askLabel}</h2>
     <button
       class="icon"
       type="button"
@@ -164,6 +165,19 @@
       onclick={() => modal.close()}><X /></button
     >
   </header>
+  {#if trace}
+    <button
+      class="danger"
+      type="button"
+      disabled={running}
+      onclick={() => {
+        modal.close()
+        onlogs()
+      }}
+    >
+      TRACE · {t('записывается содержимое · Журналы', 'recording content · Logs')}
+    </button>
+  {/if}
   <div class="content" bind:this={content}>
     {#if loading}<p class="row">
         <LoaderCircle class="spin" />{t('Открываем руководство…', 'Opening guide…')}
@@ -224,7 +238,7 @@
           browsing = false
           content.scrollTop = 0
           tick().then(() => editor?.focus({ preventScroll: true }))
-        }}>Help Me</button
+        }}>{askLabel}</button
       >
     {:else}
       <button
@@ -263,6 +277,12 @@
     overflow-wrap: anywhere;
     line-height: 1.35;
   }
+  .helper [aria-disabled='true'] {
+    color: var(--text-3);
+    cursor: help;
+    opacity: 0.8;
+  }
+  .helper button:not(:hover, :focus-visible) + .hint,
   .hint:empty {
     display: none;
   }

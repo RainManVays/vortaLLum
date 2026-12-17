@@ -97,6 +97,12 @@
   .markdown :global(:last-child) {
     margin-bottom: 0;
   }
+  .markdown :global(p),
+  .markdown :global(ul),
+  .markdown :global(ol),
+  .markdown :global(blockquote) {
+    max-width: 85ch;
+  }
   .markdown :global(table) {
     display: block;
     max-width: 100%;

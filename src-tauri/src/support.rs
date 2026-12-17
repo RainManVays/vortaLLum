@@ -16,7 +16,7 @@ impl Log {
         }
     }
     pub(super) fn trace(&self) -> bool {
-        self.config["level"] == "trace"
+        journal::trace_active(&self.config)
     }
     pub(super) fn record(&self, name: &str, data: &Value) {
         let mut envelope = json!({"session_id":self.chat,"run_id":self.run,"payload":data});

@@ -81,8 +81,8 @@
     "system_prompt": {
       "label": "System instructions",
       "impact": "next",
-      "summary": "Sets the task and response rules for this chat.",
-      "effect": "Long instructions take up context space. Tool permissions are managed separately."
+      "summary": "Sets the task and response rules in the selected profile.",
+      "effect": "The profile stores a copy. Insert into profile copies text from the library. Copy from profile replaces the entry after confirmation."
     },
     "locale": {
       "label": "Interface language",
@@ -105,8 +105,8 @@
     "preset": {
       "label": "Model preset",
       "impact": "engine",
-      "summary": "Selects weights, template and generation options for the next request.",
-      "effect": "Several presets can share weights. Check image support when switching."
+      "summary": "Opens a profile for editing. Changes apply across chats using that preset.",
+      "effect": "The header shows the current chat model. To switch it, open Models and select Use for chat or Choose and load."
     },
     "root": {
       "label": "Models folder",
@@ -185,7 +185,7 @@
       "label": "Load timing",
       "impact": "next",
       "summary": "Chooses when to open model weights.",
-      "effect": "Loading on the first request shortens startup and adds time to the first reply."
+      "effect": "Use for chat loads the model on the first request. Choose and load starts loading immediately."
     },
     "native.preferred_port": {
       "label": "Native port",

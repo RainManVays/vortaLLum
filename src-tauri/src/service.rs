@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-use vortallum_agent::Store;
+use vortallum_agent::{Approval, Store};
 use vortallum_engine::Engine;
 
 type Reply = Result<Value, String>;
@@ -230,6 +230,7 @@ impl Service {
                 "gpu_id",
                 "vram_target_mib",
                 "reserve_mib",
+                "ram_limit_mib",
                 "context",
                 "max_tokens",
                 "threads",
@@ -341,6 +342,18 @@ impl Service {
         let id = || field(&args, "id");
         match op {
             "bootstrap" => self.bootstrap(),
+            "restart_setup" => {
+                let active = self.active.lock().unwrap();
+                if active.is_some()
+                    || self.help.load(Ordering::Acquire)
+                    || self.resetting.load(Ordering::Acquire)
+                {
+                    return Err("busy".into());
+                }
+                self.restart_setup()?;
+                self.runtime.lock().unwrap().stop();
+                Ok(Value::Null)
+            }
             "diagnostic_report" => self.diagnostics(),
             "save_diagnostic_report" => self.save_report(&args),
             "help_me" => self.help_me(&args),
@@ -361,12 +374,35 @@ impl Service {
                 &args["hardware"],
             )),
             "last_working_profile" => Ok(self.last_good.lock().unwrap().clone()),
+            "tool_grants" => self.store.tool_grants(id()?),
+            "revoke_tool_grants" => {
+                self.store
+                    .revoke_tool_grants(id()?, field(&args, "name")?)?;
+                Ok(Value::Null)
+            }
             "tool_diagnostics" => crate::toolbox::diagnostics(&args),
+            "enabled_skills" => crate::skills::suggestions(&self.store.profiles()?["skills"]),
             "scan_skills" => crate::skills::scan(&args["roots"]),
             "open_folder" => crate::skills::open(field(&args, "path")?),
             "list_chats" => self
                 .store
                 .list_chats(args["query"].as_str().unwrap_or_default()),
+            "flag_chat" => self.store.flag_chat(
+                id()?,
+                field(&args, "flag")?,
+                args["value"].as_bool().ok_or("invalid_flag")?,
+            ),
+            "preview_delete" | "delete_chat" => {
+                let active = self.active.lock().unwrap();
+                if active.as_ref().is_some_and(|r| args["id"] == r.chat) {
+                    return Err("busy".into());
+                }
+                if op == "preview_delete" {
+                    self.store.preview_delete(id()?)
+                } else {
+                    self.store.delete_chat(id()?, field(&args, "token")?)
+                }
+            }
             "create_chat" => self.create(args["title"].as_str(), &self.resolve(&args["settings"])?),
             "read_chat" => {
                 let mut chat = self.store.read_chat(id()?)?;
@@ -501,11 +537,13 @@ impl Service {
                     }
                     run.answer(field(&args, "call_id")?, true, value.clone())
                 } else {
-                    run.answer(
-                        field(&args, "call_id")?,
-                        false,
-                        json!(args["allow"].as_bool().ok_or("invalid_config: allow")?),
-                    )
+                    let allow = args["allow"].as_bool().ok_or("invalid_config: allow")?;
+                    let choice = match args.get("always") {
+                        None | Some(Value::Bool(false)) => json!(allow),
+                        Some(Value::Bool(true)) if allow => json!("always"),
+                        _ => return Err("invalid_config: always".into()),
+                    };
+                    run.answer(field(&args, "call_id")?, false, choice)
                 }
             }
             "pick_server" | "pick_folder" | "pick_attachments" | "pick_history" => {
@@ -591,8 +629,6 @@ impl Service {
         let chat = field(&args, "id")?.to_owned();
         let settings = &args["settings"];
         catalog::validate(settings)?;
-        // Check existence without loading all messages, diffs and attachment metadata.
-        self.store.chat_settings(&chat)?;
         let id = if load {
             Uuid::new_v4().to_string()
         } else {
@@ -606,10 +642,19 @@ impl Service {
         }
         let mut active = self.active.lock().unwrap();
         if active.is_some()
+            || self.setup_required.load(Ordering::Acquire)
             || self.help.load(Ordering::Acquire)
             || self.resetting.load(Ordering::Acquire)
         {
             return Err("busy".into());
+        }
+        // A send request cannot silently raise the access level or carry it to another folder.
+        let saved = self.store.chat_settings(&chat)?;
+        if matches!(settings["policy"].as_str(), Some("approve" | "full"))
+            && (settings["policy"] != saved["policy"]
+                || settings["workspace"] != saved["workspace"])
+        {
+            return Err("settings_conflict".into());
         }
         let run = Arc::new(Run {
             id: id.clone(),
@@ -807,6 +852,7 @@ impl Service {
                 "gpu_id",
                 "vram_target_mib",
                 "reserve_mib",
+                "ram_limit_mib",
                 "gpu_layers",
                 "ram_expert_mib",
                 "gpu_expert_mib",
@@ -846,7 +892,7 @@ impl Service {
         }
         let mut prepared = false;
         let profiles = self.store.profiles()?;
-        let instructions = crate::skills::instructions(&profiles["skills"])?;
+        let instructions = crate::skills::instructions(&profiles["skills"], field(&args, "text")?)?;
         let request = json!({"skill_instructions":instructions,"tools_catalog":profiles["tools_catalog"],"session_id":run.chat,"run_id":run.id,"text":args["text"],"attachment_ids":args.get("attachment_ids").cloned().unwrap_or_else(||json!([])),"workspace":s["workspace"],"agent":s["agent"],"settings":s});
         let mut generate = |body: Value, notify: &mut dyn FnMut(&str, Value)| {
             if !prepared {
@@ -867,11 +913,15 @@ impl Service {
             rt.engine.set_trace(None);
             result
         };
-        let result = self.store.run_with_question(
+        let result = self.store.run_with_approval(
             request,
             cancel,
             emit,
-            &mut |call| run.wait(call) == true,
+            &mut |call| match run.wait(call) {
+                Value::Bool(true) => Approval::Once,
+                Value::String(s) if s == "always" => Approval::Always,
+                _ => Approval::Deny,
+            },
             if demo { None } else { Some(&mut generate) },
             &mut |call| run.wait(call).as_str().map(String::from),
         );

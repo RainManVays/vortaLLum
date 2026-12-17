@@ -80,6 +80,24 @@ pub fn tool_names() -> Vec<String> {
     schemas().iter().map(|s| name(s).to_owned()).collect()
 }
 
+pub enum GrantScope {
+    FolderRead,
+    FileEdit,
+    Bash,
+    Exact,
+}
+
+pub fn grant_scope(name: &str) -> GrantScope {
+    match name {
+        "read_file" | "read_multiple_files" | "glob" | "directory_tree" | "search_content" => {
+            GrantScope::FolderRead
+        }
+        "write_file" | "replace_in_file" | "apply_changes" => GrantScope::FileEdit,
+        "run_bash" => GrantScope::Bash,
+        _ => GrantScope::Exact,
+    }
+}
+
 pub fn external(name: &str) -> bool {
     matches!(
         name,

@@ -21,6 +21,28 @@ fn ram(pid: u32) -> Option<u64> {
         .map(|k| k / 1024)
 }
 
+// RSS also includes shared mmap pages charged to other cgroups. Compare
+// memory.current to memory.max only after systemd has placed the server.
+fn charged_ram(pid: u32, limit: u64) -> Option<u64> {
+    let membership = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let group = membership.lines().find_map(|s| s.strip_prefix("0::/"))?;
+    if group.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return None;
+    }
+    let dir = std::path::Path::new("/sys/fs/cgroup").join(group);
+    let read = |key| {
+        fs::read_to_string(dir.join(key))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    if read("memory.max")? != limit << 20 {
+        return None;
+    }
+    Some(read("memory.current")? >> 20)
+}
+
 #[derive(Default)]
 struct Sample {
     vram: Option<u64>,
@@ -89,6 +111,9 @@ impl Metrics {
     }
     pub fn record(&self, obj: &mut Value, refresh: Option<&AtomicBool>) {
         obj["ram_mib"] = json!(ram(self.pid));
+        if let Some(limit) = obj["ram_limit_mib"].as_u64() {
+            obj["ram_charged_mib"] = json!(charged_ram(self.pid, limit));
+        }
         if let (Some(id), Some(cancel)) = (self.gpu.as_ref(), refresh) {
             Sample::sample(&self.data, self.pid, id, cancel);
         }

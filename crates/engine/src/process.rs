@@ -27,6 +27,7 @@ pub(super) struct Server {
     stop: mpsc::Sender<()>,
     owner: Option<JoinHandle<()>>,
     fault: Arc<AtomicU8>,
+    ram_limited: bool,
 }
 
 impl Drop for Server {
@@ -339,15 +340,71 @@ fn coder_template(model: &str) -> bool {
         .is_some_and(|n| n.eq_ignore_ascii_case("qwen2.5-coder-14b-instruct-q6_k.gguf"))
 }
 
+// A scope keeps the original PID (required by the loopback ownership check).
+// Verify cgroup v2 enforcement before exec, including on hosts with a user
+// manager that accepts properties but has no delegated memory controller.
+// All model/server paths and arguments stay separate from this fixed script.
+const CHECK_SCOPE: &str = r#"
+while IFS=: read -r hierarchy controllers group; do
+    if [ "$hierarchy" = 0 ] && [ -z "$controllers" ]; then
+        base=/sys/fs/cgroup$group
+        read -r limit < "$base/memory.max" || exit 1
+        read -r swap < "$base/memory.swap.max" || exit 1
+        [ "$limit" = "$1" ] && [ "$swap" = 0 ] || exit 1
+        shift
+        unset XDG_RUNTIME_DIR
+        : > ram-limit-ok
+        exec "$@" </dev/null
+    fi
+done < /proc/self/cgroup
+exit 1
+"#;
+
+fn server_command(server: &str, limit: Option<u64>) -> Result<Command> {
+    let Some(mib) = limit else {
+        let mut cmd = Command::new(server);
+        cmd.env_clear();
+        return Ok(cmd);
+    };
+    if !(1..=1_048_576).contains(&mib) {
+        return Err("invalid_config: ram_limit_mib".into());
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("ram_limit_unavailable")?;
+    let executable = "/usr/bin/systemd-run";
+    if !Path::new(executable).is_file() {
+        return Err("ram_limit_unavailable".into());
+    }
+    let mut cmd = Command::new(executable);
+    cmd.env_clear()
+        .env("XDG_RUNTIME_DIR", runtime)
+        .args(["--user", "--scope", "--quiet", "--expand-environment=no"])
+        .arg(format!("--property=MemoryMax={mib}M"))
+        .args([
+            "--property=MemorySwapMax=0",
+            "--",
+            "/bin/sh",
+            "-ec",
+            CHECK_SCOPE,
+            "vortallum-limit",
+        ])
+        .arg((mib * 1048576).to_string())
+        .arg(server);
+    Ok(cmd)
+}
+
 impl Server {
     pub fn running(&self) -> bool {
         self.owner.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     pub fn failure(&self, cause: &str) -> String {
+        if self.ram_limited && !self.dir.path().join("ram-limit-ok").exists() {
+            return "ram_limit_unavailable".into();
+        }
         match self.fault.load(Ordering::Acquire) {
             OOM => "out_of_memory".into(),
             FIT_FAILED => "gpu_fit_failed".into(),
+            KILLED if self.ram_limited => "ram_limit_possible_oom".into(),
             KILLED => "server_killed_possible_oom".into(),
             _ if allocation_failed(cause) => "out_of_memory".into(),
             _ => cause.into(),
@@ -380,9 +437,12 @@ impl Server {
         let model = path(p, "model")?;
         let native = p["engine"] == "native";
         let port = if native { port()? } else { 0 };
-        let mut cmd = Command::new(path(p, "server")?);
-        cmd.env_clear()
-            .env("PATH", "/usr/bin:/bin")
+        let limit = p["ram_limit_mib"].as_u64();
+        if !p["ram_limit_mib"].is_null() && limit.is_none() {
+            return Err("invalid_config: ram_limit_mib".into());
+        }
+        let mut cmd = server_command(path(p, "server")?, limit)?;
+        cmd.env("PATH", "/usr/bin:/bin")
             .env("LANG", "C.UTF-8")
             .env("HOME", dir.path())
             .current_dir(dir.path())
@@ -493,6 +553,7 @@ impl Server {
             dir,
             stop,
             owner: Some(owner),
+            ram_limited: limit.is_some(),
             fault,
         })
     }
@@ -501,6 +562,38 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a systemd user session with the cgroup v2 memory controller"]
+    fn ram_scope_preserves_pid_and_verifies_memory_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = server_command("/bin/sh", Some(256)).unwrap();
+        cmd.current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .process_group(0)
+            .args(["-ec", r#"printf '%s %s' "$$" "$1""#, "check", "a $HOME b"])
+            .stdout(Stdio::piped());
+        let child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{pid} a $HOME b")
+        );
+        assert!(dir.path().join("ram-limit-ok").exists());
+    }
+
+    #[test]
+    fn ram_scope_rejects_bad_limits_and_preserves_unlimited_launch() {
+        assert!(server_command("/bin/true", Some(0)).is_err());
+        assert!(server_command("/bin/true", Some(u64::MAX)).is_err());
+        assert_eq!(
+            server_command("/bin/true", None).unwrap().get_program(),
+            "/bin/true"
+        );
+    }
+
     #[test]
     fn coder_template_only_for_verified_model() {
         assert!(coder_template(

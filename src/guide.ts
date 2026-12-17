@@ -1,7 +1,7 @@
 import type { Settings } from './contract'
 import type { T } from './help'
 
-// This is the same offline text that readers can open in the Help Me dialog.
+// This is the same offline text that readers can open in the offline guide.
 // Each paragraph is independent so small contexts can use the best matching ones.
 export function manual(t: T) {
   const chapters: { id: string; title: string; text: string; keywords: string }[] = []
@@ -12,15 +12,15 @@ export function manual(t: T) {
     'setup',
     t('Первый запуск', 'First launch'),
     'старт запуск установка сервер setup server start',
-    'При первом запуске пройдите четыре шага. Проверьте оборудование, затем сервер и режим, укажите папку GGUF и выберите модель с параметрами. На каждом шаге нажмите «Проверить», затем «Далее». После последней проверки нажмите «Запустить vortaLLum». Для начала подойдут небольшая модель и CPU. Откройте «Модели», выберите пресет и нажмите «Загрузить» или отправьте первый вопрос в чат. После первого запуска доступен режим Демо. Help Me требует готовую модель.',
-    'First launch has four steps. Check hardware, then the server and placement, choose the GGUF folder and configure the model. Press Check and Next on each step. After the last check press Launch vortaLLum. Try a small model on CPU. Open Models, choose a preset and click Load or send the first chat message. Demo is available after setup. Help Me requires a loaded model.',
+    'При первом запуске пройдите четыре шага. Проверьте оборудование, затем сервер и режим, укажите папку GGUF и выберите модель с параметрами. На каждом шаге нажмите «Проверить», затем «Далее». После последней проверки нажмите «Запустить vortaLLum». Для начала подойдут небольшая модель и CPU. Откройте «Модели», выберите пресет и нажмите «Выбрать и загрузить» или отправьте первый вопрос в чат. После первого запуска доступен режим Демо. Для команды «Спросить модель» нужна загруженная модель. Руководство доступно в настройках.',
+    'First launch has four steps. Check hardware, then the server and placement, choose the GGUF folder and configure the model. Press Check and Next on each step. After the last check press Launch vortaLLum. Try a small model on CPU. Open Models, choose a preset and click Choose and load or send the first chat message. Demo is available after setup. Ask model requires a loaded model. The offline guide is in Settings.',
   )
   add(
     'setup',
     t('Проверка сервера', 'Server check'),
     'bmoe-server llama-server server сборка версия путь setup',
-    'Укажите абсолютный путь к доверенному локальному файлу llama-server или bmoe-server. «Проверить» запускает его для определения версии и устройств. Выберите поддерживаемый режим CPU, Авто или Гибрид. Доступность GPU зависит от сборки и оборудования.',
-    'Enter an absolute path to a trusted local llama-server or bmoe-server executable. Check runs it to inspect version and devices. Choose a supported mode from CPU, Auto and Hybrid. GPU availability depends on the build and hardware.',
+    'Укажите абсолютный путь к доверенному локальному файлу llama-server или bmoe-server. «Проверить» запускает его для определения версии и устройств. Выберите поддерживаемый режим CPU, Авто или Гибрид. Доступность GPU зависит от сборки и оборудования. Если файл сервера изменился, завершите активную задачу и откройте «Настройки» → «Движок и память» → «Повторить настройку сервера».',
+    'Enter an absolute path to a trusted local llama-server or bmoe-server executable. Check runs it to inspect version and devices. Choose a supported mode from CPU, Auto and Hybrid. GPU availability depends on the build and hardware. If the server file changes, finish the active task and use Settings → Engine & memory → Repeat server setup.',
   )
   add(
     'model',
@@ -31,17 +31,24 @@ export function manual(t: T) {
   )
   add(
     'models',
+    t('Выбор модели для чата', 'Choosing a model for chat'),
+    'пресет поиск выбор загрузить просмотреть enter chat select load preview',
+    'В разделе «Модели» введите часть названия. Стрелками выберите строку и нажмите Enter для просмотра. Сверьте модель чата и открытую карточку над кнопками. «Выбрать для чата» и Ctrl+S сохраняют изменения профилей и назначают модель этому диалогу. «Выбрать и загрузить» дополнительно запускает загрузку. «Выгрузить» относится к модели, указанной на кнопке.',
+    'In Models, type part of a name. Use the arrow keys to highlight a row and press Enter to preview it. Compare the preview and the current chat model above the buttons. Use for chat and Ctrl+S save the profile changes and assign that model to this chat. Choose and load also starts loading. Unload applies to the model named on its button.',
+  )
+  add(
+    'models',
     t('Модели и профили', 'Models and profiles'),
     'профил конфиг приоритет сброс рекоменд общая индивидуальн наслед preset override settings config reset',
     'Значение поля берётся из наиболее приоритетного источника. Сначала учитывается «Своё значение», затем «Из конфига», затем «Общие», затем заводское значение. Выберите «Для модели», укажите пресет и измените нужные поля. Изменения действуют в чатах с этим пресетом. «Сбросить» возвращает наследование поля. «Сбросить профиль» удаляет все личные правки пресета.',
-    'Field precedence from highest to lowest is Custom, Preset, Global and factory default. Select For model, choose a preset and edit the fields. Changes apply across chats using that preset. Reset restores inheritance for one field. Reset profile removes all overrides for that preset.',
+    'Field precedence from highest to lowest is Custom, Preset, Global and factory default. Select This model, choose a preset and edit the fields. Changes apply across chats using that preset. Reset restores inheritance for one field. Reset profile removes all overrides for that preset.',
   )
   add(
     'models',
     t('Применение настроек', 'Applying settings'),
     'сохранить отменить отложить применения изменения apply cancel save deferred',
-    'Откройте настройки через Ctrl+,. Строка внизу показывает последствия изменений. «Сохранить» записывает правки, «Отмена» их отменяет. Смена движка, размещения или контекста требует перезагрузки модели. Во время генерации выберите «Применить после ответа». При сбое откройте «Вернуть черновик». Логотип возвращает в чат.',
-    'Press Ctrl+, for settings. Read the effects at the bottom. Save records changes and Cancel discards them. Engine, placement or context changes require a reload. During generation use Apply after reply. If it fails choose Restore draft. Click the logo to return to chat.',
+    'Откройте настройки через Ctrl+,. Внизу формы проверьте список изменений. Если есть ошибка, нажмите «Исправить» для перехода к полю или Ctrl+S. «Сохранить» записывает правки, «Отмена» их отменяет. Смена движка, размещения или контекста требует перезагрузки модели. Во время генерации выберите «Применить после ответа». При сбое откройте «Вернуть черновик». Логотип возвращает в чат.',
+    'Press Ctrl+, for settings. Review changes at the bottom of the form. If there is an error, choose Fix or press Ctrl+S to jump to the field. Save records changes and Cancel discards them. Engine, placement or context changes require a reload. During generation use Apply after reply. If it fails choose Restore draft. Click the logo to return to chat.',
   )
   const context = t('Контекст и ответ', 'Context & reply')
   add(
@@ -69,10 +76,17 @@ export function manual(t: T) {
     'prompts',
     t('Промпты', 'Prompts'),
     'системная инструкция библиотека prompt system library',
-    'Задайте системную инструкцию профиля, например «Отвечай кратко». Введите имя и сохраните её в библиотеку. «Применить» копирует текст в поле профиля, «Обновить» меняет запись в библиотеке. В чате «Вставить промпт» добавляет текст в черновик. Учитывайте длину инструкций при расчёте контекста.',
-    'Enter a profile system instruction such as “Keep replies concise”. Name and save it to the library. Apply copies text into the profile field. Update edits the library entry. Insert prompt adds text to the chat draft. Include instruction length in your context budget.',
+    'Задайте системную инструкцию профиля, например «Отвечай кратко». Введите имя и сохраните её в библиотеку. В разделе «Изменить промпт» можно переименовать и отредактировать запись. «Вставить в профиль» копирует текст в поле профиля. «Записать из профиля» заменяет текст в библиотеке после подтверждения. В чате «Вставить промпт» добавляет текст в черновик. Учитывайте длину инструкций при расчёте контекста.',
+    'Enter a profile system instruction such as “Keep replies concise”. Name and save it to the library. Choose Edit prompt to rename the entry and edit its text. Insert into profile copies text to the profile field. Copy from profile replaces the entry after confirmation. Insert prompt adds text to the chat draft. Include instruction length in your context budget.',
   )
   const memory = t('Движок и память', 'Engine & memory')
+  add(
+    'memory',
+    memory,
+    'RAM лимит сервер память бюджет NVMe SSD systemd cgroup limit server streaming',
+    'Лимит RAM сервера задаётся в МиБ для всех моделей или для выбранной модели. Например, 6144 МиБ дают 6 ГиБ. После перезагрузки модели Linux ограничивает память сервера и его дочерних процессов через systemd и cgroup v2, swap сервера отключён. Внизу видны расход группы и лимит, в диагностике отдельно указан RSS процесса. Для чтения экспертов из GGUF на SSD в BigMoeOnEdge выберите «Поток экспертов» или доверьте выбор режиму «Авто». Оставьте место для контекста и общих весов. Слишком низкий лимит может остановить сервер. Очистите поле для снятия лимита.',
+    'Set the server RAM limit in MiB for all models or for one model. For example, 6144 MiB gives 6 GiB. Reloading applies a Linux systemd cgroup v2 limit to the server and its children with swap disabled. The status bar shows group usage and limit. Diagnostics also shows process RSS. In BigMoeOnEdge select Stream experts to read experts from GGUF on SSD, or use Auto for planner placement. Leave room for context and shared weights. A low limit may stop the server. Clear the field to remove the limit.',
+  )
   add(
     'memory',
     memory,
@@ -112,6 +126,20 @@ export function manual(t: T) {
   add(
     'agent',
     agent,
+    'Ask Approve Full access Always allow разрешения права агент доступ отозвать подтверждение permissions tools',
+    'Включите «Агент» и выберите права рядом с полем ввода. «Спрашивать» (Ask) учитывает сохранённые разрешения. «Чтение папки» автоматически разрешает чтение и поиск. «Автоправки» (Approve) также разрешают запись. Для команд и сети действуют правила Ask. «Полный доступ» (Full access) разрешает все включённые инструменты, включая команды в песочнице и отправку данных через веб-инструменты. Выбор сохраняется в чате. Новые чаты и смена папки возвращают Ask.',
+    'Enable Agent and choose permissions in the composer. Ask requests approval unless a permission was saved. Read folder allows reads and searches. Auto-edit (Approve) also permits edits in the project folder. Commands and web tools follow Ask. Full access allows all enabled tools, including sandboxed commands and sending data through web tools. The mode is saved per chat. New chats and folder changes reset it to Ask.',
+  )
+  add(
+    'agent',
+    agent,
+    'Always allow Ask разрешить всегда один раз отозвать права permissions revoke',
+    'Кнопка «Разрешить… в чате» сохраняет разрешение для указанного инструмента. Чтение и поиск охватывают папку, правки привязаны к файлу, сетевые вызовы — к точным параметрам запроса. Для Bash можно разрешить все команды в песочнице этого чата. Для Python и пользовательских инструментов должны совпасть код и интерпретатор. Для отзыва откройте список сохранённых разрешений в меню прав или «Настройки» → «Агент и доступ». Чтобы вернуть все запросы, выберите «Спрашивать» и отзовите сохранённые разрешения.',
+    '“Allow … in this chat” saves permission for the named tool. Reads and searches cover the folder, edits apply to the same file, and web calls require identical parameters. You can allow all sandboxed Bash commands in this chat. Python and custom tools require identical code and interpreter. Revoke permissions from the permissions menu or Settings → Agent & access. To restore all prompts, select Ask and revoke saved permissions.',
+  )
+  add(
+    'agent',
+    agent,
     'доступ инструмент вызов недоступ агент tool agent permission workspace папка проект',
     'Включите «Агент» в чате и нужные инструменты в профиле. Откройте «Инструменты» над полем ввода. Список объясняет доступность при следующем запросе. Раскройте строку под отправленным сообщением, чтобы увидеть переданные инструменты и вызовы. Модель сама решает, вызывать ли инструмент. Без папки в стандартном профиле доступны план todowrite и вопрос ask_user_question.',
     'Enable Agent in chat and select tools in the profile. Tools above the editor explains availability for the next request. Expand the row below a sent message to see tools supplied and calls. The model decides whether to call them. Without a project folder the default profile offers todowrite and ask_user_question.',
@@ -120,15 +148,15 @@ export function manual(t: T) {
     'agent',
     agent,
     'read_file read_multiple_files glob search_content directory_tree write_file replace_in_file apply_changes запись чтение файлы поиск фрагмент строки edit excerpt offset start_line end_line',
-    'Укажите рабочую папку. «Чтение в папке» разрешает чтение и поиск без отдельного запроса. Скрытые пути и ссылки исключены. read_file читает UTF-8 до 8 МиБ. Файлы больше 64 КиБ выдаются фрагментами до 8 КиБ. Для продолжения передайте next_offset как offset в байтах. Можно выбрать строки через start_line и end_line, нумерация с 1, обе границы включены. read_multiple_files принимает до 16 путей. Лимит результата — 64 КиБ. Для правок доступны файлы до 64 КиБ после полного чтения в текущем ходе. Проверьте разницу и подтвердите каждую запись. Подключённая папка реальна и в демо.',
-    'Choose a project folder. Read in folder permits reads and searches without individual approvals. Hidden paths and symlinks are excluded. read_file accepts UTF-8 files up to 8 MiB. Files over 64 KiB return excerpts up to 8 KiB. Pass next_offset as the byte offset to continue. Use start_line and end_line for a 1-based inclusive line range. read_multiple_files accepts up to 16 paths. The result limit is 64 KiB. Editing requires a full read in the current turn and a file up to 64 KiB. Check the diff and approve each write. Selected folders are real even in Demo.',
+    'Укажите рабочую папку. Режим «Чтение папки» разрешает чтение и поиск по всей папке. Скрытые пути и ссылки исключены. read_file читает UTF-8 до 8 МиБ. Файлы больше 64 КиБ выдаются фрагментами до 8 КиБ. Для продолжения передайте next_offset как offset в байтах. Можно выбрать строки через start_line и end_line, нумерация с 1, обе границы включены. read_multiple_files принимает до 16 путей. Лимит результата — 64 КиБ. Для правок доступны файлы до 64 КиБ после полного чтения в текущем ходе. Проверяйте изменения перед выдачей разрешения. Подключённая папка реальна и в демо.',
+    'Choose a project folder. Read folder allows reading and searching the entire folder. Hidden paths and symlinks are excluded. read_file accepts UTF-8 files up to 8 MiB. Files over 64 KiB return excerpts up to 8 KiB. Pass next_offset as the byte offset to continue. Use start_line and end_line for a 1-based inclusive line range. read_multiple_files accepts up to 16 paths. The result limit is 64 KiB. Editing requires a full read in the current turn and a file up to 64 KiB. Review the diff before granting permission. Selected folders are real even in Demo.',
   )
   add(
     'agent',
     agent,
     'процессор CPU /proc/cpuinfo песочница команда код ядра bash python custom_ nproc sandbox bubblewrap run_bash run_python',
-    'Чтобы узнать модель CPU, включите run_bash, выберите папку и попросите агента проверить /proc/cpuinfo. Для числа доступных потоков подходит nproc. Команда lscpu требует недоступный в песочнице /sys. Проверьте bwrap, prlimit и интерпретатор. «Добавить инструмент» создаёт фиксированную программу Bash или Python 3 с именем custom_… и описанием до 512 байт, код до 16 КиБ. Включите инструмент отдельно. Каждый запуск требует подтверждения. В /work видна вся папка, включая скрытые файлы. Сеть и запись в проект отключены. Лимит 30 с. Вывод получит модель.',
-    'To identify the CPU, enable run_bash, choose a folder and ask the agent to check /proc/cpuinfo. Use nproc for the available thread count. The sandbox lacks /sys, which lscpu needs. Check bwrap, prlimit and the interpreter. Add tool creates a fixed Bash or Python 3 program named custom_… with a description up to 512 bytes and source up to 16 KiB. Enable separately. Each run needs approval. The whole project including hidden files is readable at /work. Network and project writes are disabled. Timeout 30 s. The model receives output.',
+    'Чтобы узнать модель CPU, включите run_bash, выберите папку и попросите агента проверить /proc/cpuinfo. Для числа доступных потоков подходит nproc. Команда lscpu требует недоступный в песочнице /sys. Проверьте bwrap, prlimit и интерпретатор. «Добавить инструмент» создаёт фиксированную программу Bash или Python 3 с именем custom_… и описанием до 512 байт, код до 16 КиБ. Включите инструмент отдельно. В /work видна вся папка, включая скрытые файлы. Сеть и запись в проект отключены. Лимит 30 с. Вывод получит модель.',
+    'To identify the CPU, enable run_bash, choose a folder and ask the agent to check /proc/cpuinfo. Use nproc for the available thread count. The sandbox lacks /sys, which lscpu needs. Check bwrap, prlimit and the interpreter. Add tool creates a fixed Bash or Python 3 program named custom_… with a description up to 512 bytes and source up to 16 KiB. Enable separately. The whole project including hidden files is readable at /work. Network and project writes are disabled. Timeout 30 s. The model receives output.',
   )
   add(
     'agent',
@@ -141,15 +169,15 @@ export function manual(t: T) {
     'skills',
     t('Скиллы', 'Skills'),
     'skill.md скилл навык подключить инструкция',
-    'Выберите доверенную папку с SKILL.md или подпапками, до 32 папок. Обновите список, проверьте источники и отметьте файлы по одному или по результатам поиска. Подключённые инструкции добавляются к системному промпту во всех чатах. Лимит суммарно 128 КиБ. Удаление папки из поиска сохраняет файлы на диске.',
-    'Choose trusted folders containing SKILL.md or subfolders, up to 32 roots. Refresh the list, review sources and enable files individually or as filtered matches. Enabled instructions join the system prompt across all chats. Combined limit 128 KiB. Removing a folder from search preserves files on disk.',
+    'Выберите доверенную папку с SKILL.md или подпапками, до 32 папок. Обновите список, проверьте источники и отметьте файлы по одному или по результатам поиска. В поле ввода наберите / или @ и часть названия либо описания. Выберите строку мышью, стрелками и Enter или Tab. Esc закрывает список. Например, @russian-text. В текущий запрос попадут только упомянутые скиллы. Без упоминаний действуют все подключённые скиллы. Лимит на запрос — 128 КиБ. Удаление папки из поиска сохраняет файлы на диске.',
+    'Choose trusted folders containing SKILL.md or subfolders, up to 32 roots. Refresh the list, review sources and enable files individually or as filtered matches. In chat type / or @ followed by part of a name or description. Select with a click, or use arrows and Enter or Tab. Esc closes the list. For example, @russian-text. Only mentioned skills apply to this request. With no mentions, all enabled skills apply. Combined limit 128 KiB per request. Removing a folder from search preserves files on disk.',
   )
   add(
     'logging',
     t('Журналы', 'Logs'),
     'журнал лог логирование история диагностика ротация log logging debug trace warn error info',
-    'По умолчанию выбран уровень INFO. ERROR, WARN, INFO и DEBUG записывают технические события. TRACE требует подтверждения и может сохранять личные данные, запросы, ответы, рассуждения, вызовы и результаты. Проверьте журнал перед передачей. TRACE может записывать и вопросы Help Me. Ротация файлов — 1–128 МиБ, по умолчанию 5. Хранить от 1 до 30 файлов, включая текущий, по умолчанию 3. Старейший файл удаляется при превышении лимита.',
-    'The default level is INFO. ERROR, WARN, INFO and DEBUG record technical events. TRACE requires consent and may record personal data, requests, replies, reasoning, calls and results. Review logs before sharing. TRACE may also capture Help Me questions. Rotation size is 1–128 MiB, default 5. Keep 1–30 files including the current file, default 3. The oldest is removed above the limit.',
+    'По умолчанию выбран уровень INFO. ERROR, WARN, INFO и DEBUG записывают технические события. TRACE требует подтверждения и может сохранять личные данные, запросы, ответы, рассуждения, вызовы и результаты. Проверьте журнал перед передачей. TRACE может записывать и вопросы к модели из справки. Для временной диагностики можно отключить запись через 15 минут. Ротация файлов — 1–128 МиБ, по умолчанию 5. Хранить от 1 до 30 файлов, включая текущий, по умолчанию 3. Старейший файл удаляется при превышении лимита.',
+    'The default level is INFO. ERROR, WARN, INFO and DEBUG record technical events. TRACE requires consent and may record personal data, requests, replies, reasoning, calls and results. Review logs before sharing. TRACE may also capture questions from Ask model. A 15-minute time limit is available. Rotation size is 1–128 MiB, default 5. Keep 1–30 files including the current file, default 3. The oldest is removed above the limit.',
   )
   add(
     'view',
@@ -183,8 +211,8 @@ export function manual(t: T) {
     'files',
     t('Чат, вложения и история', 'Chat, files and history'),
     'вложения изображение документ прикрепить импорт экспорт история клавиши attachment image history import export',
-    'Enter отправляет текст, Shift+Enter добавляет строку. Ctrl+N создаёт чат, Ctrl+K открывает поиск. Для вложений используйте Ctrl+O или перетаскивание и подтвердите выбор из папки. До 16 файлов и 16 МиБ суммарно, тексты UTF-8 до 1 МиБ суммарно. Изображения до 8 МиБ сохраняются в черновике, для отправки уберите их. Через «Импорт и экспорт» доступны JSON vortaLLum и экспорт Markdown.',
-    'Enter sends text and Shift+Enter adds a line. Ctrl+N starts a chat and Ctrl+K searches history. Attach with Ctrl+O or drop files and confirm folder selections. Up to 16 files, 16 MiB total and 1 MiB total UTF-8 text. Images up to 8 MiB stay in drafts. Remove images to send. Import and export supports vortaLLum JSON and Markdown export.',
+    'Enter отправляет текст, Shift+Enter добавляет строку. Ctrl+N создаёт чат, Ctrl+K открывает поиск. Esc сначала очищает строку поиска. Меню у названия позволяет закрепить, архивировать и удалить диалог. Для вложений используйте Ctrl+O или перетаскивание и подтвердите выбор из папки. До 16 файлов и 16 МиБ суммарно, тексты UTF-8 до 1 МиБ суммарно. Изображения до 8 МиБ сохраняются в черновике, для отправки уберите их. Через «Импорт и экспорт» доступны JSON vortaLLum и экспорт Markdown.',
+    'Enter sends text and Shift+Enter adds a line. Ctrl+N starts a chat and Ctrl+K searches history. Escape clears the search first. Use the menu by the title to pin, archive or delete a chat. Attach with Ctrl+O or drop files and confirm folder selections. Up to 16 files, 16 MiB total and 1 MiB total UTF-8 text. Images up to 8 MiB stay in drafts. Remove images to send. Import and export supports vortaLLum JSON and Markdown export.',
   )
   return chapters
 }
@@ -229,7 +257,9 @@ export function selectGuide(t: T, section: string, question: string, draft: Sett
         'max_tokens ' + draft.max_tokens,
         'temperature ' + draft.temperature,
         'agent ' + draft.agent,
+        'policy ' + draft.policy,
         'tools ' + draft.tools.length,
+        ...(draft.ram_limit_mib ? ['RAM limit ' + draft.ram_limit_mib + ' MiB'] : []),
         'VRAM ' + draft.vram_target_mib + ' MiB',
         'reserve ' + draft.reserve_mib + ' MiB',
       ].join(', ') +

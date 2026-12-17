@@ -33,6 +33,7 @@ export const reloadKeys: (keyof Settings)[] = [
   'context',
   'vram_target_mib',
   'reserve_mib',
+  'ram_limit_mib',
   'gpu_id',
   'gpu_layers',
   'ram_expert_mib',
@@ -67,8 +68,8 @@ export function errorHint(message: string, t: T) {
       'Settings changed in another window. Reopen the app.',
     ),
     runtime_changed: t(
-      'Сервер изменился. Закройте приложение и запустите vortallum --setup для повторной проверки.',
-      'Server changed. Close the app and run vortallum --setup to check it again.',
+      'Сервер изменился. Откройте «Движок и память» в настройках и повторите настройку сервера.',
+      'Server changed. Open Engine & memory in Settings to repeat server setup.',
     ),
     runtime_missing: t(
       'Проверьте установку движка или выберите другой профиль.',
@@ -80,6 +81,14 @@ export function errorHint(message: string, t: T) {
     port_busy: t(
       'Порт занят. Закройте конфликтующее приложение или выберите другой движок.',
       'Port in use. Close the conflicting application or choose another engine.',
+    ),
+    ram_limit_unavailable: t(
+      'Лимит RAM недоступен. Проверьте пользовательскую сессию systemd и контроллер памяти cgroup v2. Для запуска без лимита очистите поле в настройках модели.',
+      'RAM limit unavailable. Check your systemd user session and cgroup v2 memory controller. Clear the model RAM limit to run without it.',
+    ),
+    ram_limit_possible_oom: t(
+      'Сервер остановлен. Возможно, исчерпан лимит RAM. Уменьшите контекст или кэш экспертов либо увеличьте лимит.',
+      'Server killed, possibly due to the RAM limit. Reduce context or expert cache size, or raise the limit.',
     ),
     load_failed: t(
       'Ошибка загрузки. Проверьте файлы и профиль модели.',
@@ -107,8 +116,8 @@ export function errorHint(message: string, t: T) {
     ),
     vram_reserve_low: t('Свободной видеопамяти меньше резерва.', 'Available VRAM is below the reserve.'),
     ram_low: t(
-      'Может не хватить RAM. Уменьшите модель или контекст.',
-      'RAM may be insufficient. Reduce the model or context size.',
+      'Для полной загрузки может не хватить RAM. Проверьте лимит, контекст и режим загрузки экспертов.',
+      'Full residency may exceed the RAM budget. Check the limit, context and expert streaming settings.',
     ),
     ram_telemetry_unavailable: t('Нет показаний RAM.', 'RAM readings unavailable.'),
     vram_low: t('Мало свободной видеопамяти.', 'Free VRAM is low.'),

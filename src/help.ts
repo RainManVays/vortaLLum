@@ -48,8 +48,8 @@ export function info(t: T, field: Field) {
         ...value,
         when: impacts.next,
         effect: t(
-          'Включите агента и проверьте доступность инструмента в чате. Подтверждение выполнения запрашивается отдельно.',
-          'Enable Agent and check availability in the chat. Execution approvals are handled separately.',
+          'Включите агента и проверьте доступность инструмента в чате. Выполнение зависит от прав чата и сохранённых разрешений.',
+          'Enable Agent and check availability in the chat. Execution follows the chat mode and saved permissions.',
         ),
       }
     case 'agent.workspace':
@@ -57,8 +57,8 @@ export function info(t: T, field: Field) {
         ...value,
         when: impacts.next,
         effect: t(
-          'Смена папки сбрасывает разрешения на чтение. Команды в песочнице видят и скрытые файлы в выбранной папке.',
-          'Changing folders resets read permission. Sandboxed commands can read hidden files in the selected folder.',
+          'Смена папки возвращает режим «Спрашивать» и удаляет сохранённые разрешения. Команды в песочнице видят и скрытые файлы в выбранной папке.',
+          'Changing folders resets the mode to Ask and removes saved permissions. Sandboxed commands can read hidden files in the selected folder.',
         ),
       }
     case 'agent.policy':
@@ -66,8 +66,8 @@ export function info(t: T, field: Field) {
         ...value,
         when: impacts.next,
         effect: t(
-          '«Чтение в папке» разрешает чтение и поиск без отдельного подтверждения. Запись, сеть и запуск кода требуют подтверждения каждый раз.',
-          'Read in folder allows reads and searches without individual approvals. Writes, network access and code execution require approval each time.',
+          '«Спрашивать» учитывает сохранённые разрешения. «Чтение папки» разрешает чтение и поиск, «Автоправки» также разрешают запись. «Полный доступ» разрешает все включённые инструменты, включая команды и сетевые обращения. Режим можно изменить в поле ввода чата.',
+          'Ask honors saved permissions. Read folder allows reads and searches. Auto-edit also permits edits. Full access allows all enabled tools, including commands and web requests. Change modes in the chat composer.',
         ),
       }
     case 'idle_seconds':

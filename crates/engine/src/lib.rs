@@ -621,6 +621,9 @@ impl Engine {
         self.stop();
         self.generation += 1;
         let mut details = json!({"state":"loading","generation":self.generation,"engine":profile["engine"],"preset":profile["preset"],"mode":profile["mode"],"model":profile["model"]});
+        if profile["ram_limit_mib"].is_u64() {
+            details["ram_limit_mib"] = profile["ram_limit_mib"].clone();
+        }
         let launched = (|| {
             if profile["mode"] != "cpu" {
                 let cards =

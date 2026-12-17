@@ -49,6 +49,9 @@
       {memory(estimate.weights_mib, t)} · {t('Контекст', 'Context')}
       {memory(estimate.context_mib, t)} · {t('Буферы', 'Buffers')}
       {memory(estimate.buffers_mib, t)}
+      {#if estimate.ram_budget_mib != null}
+        · {t('Бюджет RAM', 'RAM budget')} {memory(estimate.ram_budget_mib, t)}
+      {/if}
     </div>
     <div class="sub">
       {t(

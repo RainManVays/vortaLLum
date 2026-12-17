@@ -259,3 +259,74 @@ fn rejects_active_tool_states_and_dense_json_before_import() {
         .unwrap();
     assert_eq!(report["imported"], 1);
 }
+
+#[test]
+fn matches_and_deletion_follow_the_same_chat_across_restarts() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let store = Store::open(&path).unwrap();
+    store.create_chat("other", "Соседний").unwrap();
+    let mut raw = transcript();
+    raw["chat"]["turns"][0]["messages"][0]["content"] = json!("Встреча, завтра в 15:00");
+    raw["chat"]["turns"][0]["messages"][4]["content"] = json!("ВСТРЕЧА\nЗАВТРА");
+    let source = raw.to_string();
+    let result = store.import_history(&source, &json!({}), true).unwrap();
+    let id = result["ids"][0].as_str().unwrap();
+    assert_eq!(
+        result["preview"],
+        json!({"title":"Старая переписка","messages":5,"files":0,"bytes":source.len(),"first":1577836801,"last":1577836860})
+    );
+    assert_eq!(
+        store.import_history(&source, &json!({}), false).unwrap()["existing_id"],
+        id
+    );
+    let list = store.list_chats("встреча завтра").unwrap();
+    let chat = store.read_chat(id).unwrap();
+    assert_eq!(
+        list[0]["matches"],
+        json!([chat["messages"][0]["seq"], chat["messages"][4]["seq"]])
+    );
+    assert_eq!(list[0]["snippet"], "Встреча, завтра в 15:00");
+    assert_eq!(
+        store.list_chats("переписка").unwrap()[0]["title_match"],
+        true
+    );
+    for flag in ["pinned", "archived"] {
+        store.flag_chat(id, flag, true).unwrap();
+    }
+    let file = ("log.txt".into(), "text/plain".into(), b"shared".to_vec());
+    for owner in [id, "other"] {
+        store.stage_attachments(owner, vec![file.clone()]).unwrap();
+    }
+    let preview = store.preview_delete(id).unwrap();
+    assert_eq!(preview["messages"], 5);
+    assert_eq!(preview["files"], 1);
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.list_chats("").unwrap()[0]["id"], id);
+    assert_eq!(store.read_chat(id).unwrap()["archived"], true);
+    store.edit_chat(id, json!({"draft":"new text"})).unwrap();
+    assert_eq!(
+        store
+            .delete_chat(id, preview["token"].as_str().unwrap())
+            .unwrap_err(),
+        "chat_changed"
+    );
+    let token = store.preview_delete(id).unwrap();
+    store
+        .delete_chat(id, token["token"].as_str().unwrap())
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert!(store.read_chat(id).is_err());
+    assert_eq!(store.list_chats("встреча").unwrap(), json!([]));
+    assert_eq!(store.list_chats("").unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(
+        store.read_chat("other").unwrap()["attachments"][0]["name"],
+        "log.txt"
+    );
+    assert_eq!(
+        store.import_history(&source, &json!({}), true).unwrap()["imported"],
+        1
+    );
+}

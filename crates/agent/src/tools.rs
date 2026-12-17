@@ -56,7 +56,7 @@ pub fn file_pattern(pattern: &str) -> Result<glob::Pattern> {
     Ok(glob::Pattern::new(pattern)?)
 }
 
-fn path_arg<'a>(name: &str, args: &'a Value) -> Result<&'a Path> {
+pub(super) fn path_arg<'a>(name: &str, args: &'a Value) -> Result<&'a Path> {
     let obj = if name == "apply_changes" {
         &args["changes"][0]
     } else {
@@ -347,6 +347,13 @@ impl Workspace {
                 parent
             },
         )?)
+    }
+
+    pub fn grant_root(&self) -> Result<Value> {
+        if self._scratch.is_some() {
+            return Ok(json!("demo"));
+        }
+        Ok(json!([self.path, identity(&self.root)?]))
     }
 
     fn verify_root(&self) -> Result<()> {

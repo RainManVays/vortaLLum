@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { resultKeys } from './resultKeys'
+  const searchKeys = resultKeys('.tool-list .card')
   import { tick } from 'svelte'
   import Row from './Row.svelte'
   import Help from './Help.svelte'
@@ -106,9 +108,7 @@
         aria-label={t('Поиск инструментов', 'Search tools')}
         placeholder={t('Название или описание', 'Name or description')}
         bind:value={search}
-        onkeydown={(e) => {
-          if (e.key === 'Enter') e.preventDefault()
-        }}
+        onkeydown={searchKeys}
       />
     </label>
     <Help {t} field="tool.search" />
@@ -156,6 +156,7 @@
       <button
         type="button"
         class="card"
+        onkeydown={searchKeys}
         aria-label={t('Карточка', 'Tool details') + ' · ' + name}
         title={t('Открыть карточку', 'View details')}
         aria-haspopup="dialog"
@@ -181,7 +182,8 @@
       />
     </div>
   {:else}
-    <p class="empty sub">{t('Ничего не найдено', 'No results')}</p>
+    <p class="empty sub" role="status">{t('Совпадений нет', 'No matches')}</p>
+    <button type="button" onclick={() => (search = '')}>{t('Очистить поиск', 'Clear search')}</button>
   {/each}
 </div>
 

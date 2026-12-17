@@ -51,7 +51,12 @@ fn turn(s: &Arc<Service>, chat: &Value, settings: Value, text: &str, action: &st
                 if p["name"] == "replace_in_file" || p["name"] == "write_file" {
                     assert!(p["diff"].is_string());
                 }
-                let a = json!({"run_id":id,"call_id":p["call_id"],"allow":action=="allow"});
+                let mut a = json!({"run_id":id,"call_id":p["call_id"],"allow":action=="allow"});
+                if action == "always" {
+                    a["always"] = true.into();
+                    assert!(s.api("decide_tool", a.clone(), Arc::new(|_| {})).is_err());
+                    a["allow"] = true.into();
+                }
                 call(s, "decide_tool", a.clone());
                 assert!(s.api("decide_tool", a, Arc::new(|_| {})).is_err());
             }
@@ -665,4 +670,206 @@ fn installed_catalog_is_repeatable() {
         assert!(Path::new(dir).join(path).is_file());
     }
     assert!(root.join("seed/templates/Qwen3.5-4B.jinja").is_file());
+}
+
+#[test]
+fn saved_tool_permissions_survive_restart_and_can_be_revoked() {
+    let dir = tempdir().unwrap();
+    let open = || Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let s = open();
+    let chat = &call(&s, "bootstrap", json!({}))["chat"];
+    let mut cfg = chat["settings"].clone();
+    cfg["engine"] = json!("demo");
+    cfg["agent"] = true.into();
+    cfg["workspace"] = json!(dir.path());
+    fs::write(dir.path().join("пример.txt"), "42\n").unwrap();
+    let id = json!({"id":chat["id"]});
+    let read = |s: &Arc<Service>, action: &str| {
+        let events = turn(s, chat, cfg.clone(), "Прочитай пример.txt", action);
+        events.iter().find(|e| e["kind"] == "tool.decided").unwrap()["payload"]["decision"].clone()
+    };
+    assert_eq!(read(&s, "allow"), "allow_once");
+    assert_eq!(call(&s, "tool_grants", id.clone()), json!([]));
+    assert_eq!(read(&s, "always"), "allow_always");
+    s.reset(true);
+    drop(s);
+    let s = open();
+    assert_eq!(read(&s, "deny"), "saved");
+    assert_eq!(
+        call(&s, "tool_grants", id.clone()),
+        json!([{"name":"read_file","count":1,"scopes":[{"kind":"folder"}]}])
+    );
+    let other = call(&s, "create_chat", json!({"settings":cfg}));
+    assert!(turn(&s, &other, cfg.clone(), "Прочитай пример.txt", "deny")
+        .iter()
+        .any(|e| e["payload"]["decision"] == "deny"));
+    call(
+        &s,
+        "revoke_tool_grants",
+        json!({"id":chat["id"],"name":"read_file"}),
+    );
+    assert_eq!(read(&s, "deny"), "deny");
+    assert_eq!(read(&s, "always"), "allow_always");
+    cfg["workspace"] = Value::Null;
+    call(
+        &s,
+        "edit_chat",
+        json!({"id":chat["id"],"patch":{"settings":cfg}}),
+    );
+    assert_eq!(call(&s, "tool_grants", id), json!([]));
+}
+
+#[test]
+fn agent_modes_require_saved_settings_and_keep_questions_interactive() {
+    let dir = tempdir().unwrap();
+    let s = Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let chat = &call(&s, "bootstrap", json!({}))["chat"];
+    let mut cfg = chat["settings"].clone();
+    cfg["engine"] = json!("demo");
+    cfg["agent"] = true.into();
+    cfg["workspace"] = json!(dir.path());
+    let path = dir.path().join("пример.txt");
+    for policy in ["approve", "full"] {
+        cfg["policy"] = json!(policy);
+        let args = json!({"id":chat["id"],"settings":cfg,"run_id":"forged","text":"read"});
+        assert_eq!(
+            s.api("send_message", args, Arc::new(|_| {})).unwrap_err(),
+            "settings_conflict"
+        );
+        call(
+            &s,
+            "edit_chat",
+            json!({"id":chat["id"],"patch":{"settings":cfg}}),
+        );
+        fs::write(&path, "42\n").unwrap();
+        let events = turn(
+            &s,
+            chat,
+            cfg.clone(),
+            "Замени 42 на 43 в пример.txt",
+            "deny",
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "43\n");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["kind"] == "tool.decided" && e["payload"]["decision"] == policy)
+                .count(),
+            2
+        );
+        let question = turn(&s, chat, cfg.clone(), "Задай вопрос", "deny");
+        assert!(question.iter().any(|e| e["kind"] == "question.requested"));
+        let other = call(&s, "create_chat", json!({"settings":cfg}));
+        assert_eq!(other["settings"]["policy"], "ask_each");
+        assert_eq!(call(&s, "tool_grants", json!({"id":chat["id"]})), json!([]));
+    }
+}
+
+#[test]
+fn delete_last_chat_and_restart_setup_without_running_a_server() {
+    let dir = tempdir().unwrap();
+    let s = Service::open(dir.path().into(), dir.path().into()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let args = json!({"id":init["chat"]["id"]});
+    let preview = call(&s, "preview_delete", args.clone());
+    assert!(s
+        .api("delete_chat", args.clone(), Arc::new(|_| {}))
+        .is_err());
+    call(
+        &s,
+        "delete_chat",
+        json!({"id":args["id"],"token":preview["token"]}),
+    );
+    let fresh = call(&s, "bootstrap", json!({}));
+    assert_ne!(fresh["chat"]["id"], args["id"]);
+    assert_eq!(fresh["chat"]["messages"], json!([]));
+    assert_eq!(fresh["profiles"], init["profiles"]);
+    call(&s, "restart_setup", json!({}));
+    assert_eq!(call(&s, "bootstrap", json!({}))["setup"]["complete"], false);
+    assert_eq!(
+        s.api("load_model", json!({}), Arc::new(|_| {}))
+            .unwrap_err(),
+        "setup_incomplete"
+    );
+}
+
+#[test]
+#[ignore = "CPU only, local Qwen 2.5 1.5B Q8 on both servers with a systemd user session"]
+fn live_ram_cap_both_cpu() {
+    check_ram_cap("native", false, 4096);
+    check_ram_cap("bigmoe", false, 4096);
+}
+
+#[test]
+#[ignore = "CPU only, Qwen3.5 REAP 14B Q4 stream with 6 GiB memory and 2 GiB expert cache"]
+fn live_ram_cap_streaming_cpu() {
+    check_ram_cap("bigmoe", true, 6144);
+}
+
+fn check_ram_cap(engine: &str, stream: bool, mib: u64) {
+    let dir = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let s = Service::open(root, dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["engine"] = json!(engine);
+    cfg["preset"] = if stream {
+        json!("qwen3.5-14b-a3b-reap-q4")
+    } else {
+        json!("qwen2.5-1.5b-instruct-q8")
+    };
+    cfg["moe_stream"] = stream.into();
+    if stream {
+        cfg["ram_expert_mib"] = json!(2048);
+    }
+    cfg["mode"] = json!("cpu");
+    cfg["ram_limit_mib"] = json!(mib);
+    cfg["context"] = json!(4096);
+    cfg["temperature"] = json!(0.0);
+    cfg["max_tokens"] = json!(256);
+    cfg["threads"] = json!(crate::hardware::logical_cpus().min(6));
+    cfg["threads_auto"] = json!(false);
+    let chat = call(&s, "create_chat", json!({"settings":cfg}));
+    let trace = turn(
+        &s,
+        &chat,
+        cfg.clone(),
+        "Answer only with the number. 2+2 = ?",
+        "deny",
+    );
+    assert!(trace.iter().any(|e| e["kind"] == "message.delta"));
+    let status = call(&s, "status", json!({}));
+    assert_eq!(status["ram_limit_mib"], mib);
+    assert!(status["ram_charged_mib"].is_u64());
+    let pid = status["pid"].as_u64().unwrap();
+    let data = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    let group = data.lines().find_map(|s| s.strip_prefix("0::")).unwrap();
+    let read = |key: &str| {
+        fs::read_to_string(format!("/sys/fs/cgroup{group}/{key}"))
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert_eq!(read("memory.max"), mib << 20);
+    assert_eq!(read("memory.swap.max"), 0);
+    eprintln!(
+        "{engine} CPU, PID {pid}, limit {mib} MiB, measured {} MiB, RSS {} MiB",
+        read("memory.current") >> 20,
+        status["ram_mib"]
+    );
+    if stream {
+        assert_eq!(status["streaming"], true);
+        let usage = trace
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "usage.updated")
+            .unwrap();
+        eprintln!("{}", usage["payload"]);
+    }
+    call(&s, "unload_model", json!({}));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
 }

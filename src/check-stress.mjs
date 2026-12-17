@@ -12,7 +12,14 @@ export async function stress(page, cycles) {
     const summaries = (query = '') =>
       [...all.values()]
         .filter((c) => !query || c.title.includes(query) || c.messages.some((m) => m.content.includes(query)))
-        .map(({ messages, ...summary }) => summary)
+        .map(({ messages, ...summary }) =>
+          query
+            ? {
+                ...summary,
+                matches: messages.filter((m) => m.content.includes(query)).map((m) => m.seq),
+              }
+            : summary,
+        )
     const snapshot = (obj) => structuredClone(obj)
     window.longTasks = []
     const refs = []
@@ -34,7 +41,7 @@ export async function stress(page, cycles) {
         window.listenerCount = () => listeners.size
         for (let n = 0; n < 10000; n++) {
           const run_id = 'run-' + Math.floor(n / 4)
-          const base = { run_id, created_at: 1700000000 + n }
+          const base = { seq: n + 1, run_id, created_at: 1700000000 + n }
           const call = {
             id: 'tool',
             function: { name: 'read_file', arguments: JSON.stringify({ path: n + '.txt' }) },
@@ -210,22 +217,14 @@ export async function stress(page, cycles) {
   console.log('10,000 rows ready in', Date.now() - start, 'ms')
   const ready = await page.evaluate(() => performance.now())
   await sample('initial')
-  await page
-    .getByText(/Чтение в папке/)
-    .first()
-    .waitFor()
+  await page.getByRole('button', { name: 'Права агента · Чтение папки' }).first().waitFor()
   await page.keyboard.press('Control+N')
   await page.locator('.lead h2').getByText('New').waitFor()
-  await page
-    .getByText(/Спрашивать каждый раз/)
-    .first()
-    .waitFor()
+  await page.getByRole('button', { name: 'Права агента · Ask' }).first().waitFor()
   await chat('Archive')
-  await page
-    .getByText(/Чтение в папке/)
-    .first()
-    .waitFor()
+  await page.getByRole('button', { name: 'Права агента · Чтение папки' }).first().waitFor()
   const search = page.locator('#history-search')
+  const beforeSearch = await position()
   await search.fill('Answer 4003')
   await page.locator('.history').getByTitle('Short').waitFor({ state: 'hidden' })
   await chat('Archive')
@@ -234,8 +233,11 @@ export async function stress(page, cycles) {
   await page.getByText('4001.txt', { exact: true }).waitFor()
   await search.fill('')
   await page.locator('.history').getByTitle('Short').waitFor()
+  await settle()
+  assert.equal((await position()).index, beforeSearch.index)
+  // Establish an independent reading position after clearing the filter.
   await page.locator('.feed').evaluate((el) => {
-    el.scrollTop += 4500
+    el.scrollTop = el.scrollHeight * 0.405
   })
   await settle()
   const anchor = await position()
@@ -345,10 +347,10 @@ export async function stress(page, cycles) {
   await editor.fill('unrelated draft')
   await page.evaluate(() => window.finish('context_full'))
   await page.getByRole('button', { name: 'К диалогу', exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Продолжить с резюме' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Создать чат с отрывком' }).count(), 0)
   assert.equal(await editor.inputValue(), 'unrelated draft')
   await click('К диалогу')
-  await page.getByRole('button', { name: 'Продолжить с резюме' }).waitFor()
+  await page.getByRole('button', { name: 'Создать чат с отрывком' }).waitFor()
   assert.equal(await editor.inputValue(), 'recoverable')
   console.log('Passed: virtual scroll, search, restore, chat switching, streaming, modals, heap and DOM.')
 }

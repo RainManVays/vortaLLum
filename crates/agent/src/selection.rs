@@ -89,14 +89,13 @@ pub fn validate_tool_catalog(profiles: &Value) -> Api<()> {
 }
 
 pub fn permission(key: &str, settings: &Value) -> &'static str {
-    match key {
-        "todowrite" => "auto",
-        "ask_user_question" => "answer",
-        "read_file" | "read_multiple_files" | "glob" | "directory_tree" | "search_content"
-            if settings["policy"] == "read" =>
-        {
-            "read"
-        }
+    use super::GrantScope::{FileEdit, FolderRead};
+    match (key, settings["policy"].as_str(), super::grant_scope(key)) {
+        ("todowrite", _, _) => "auto",
+        ("ask_user_question", _, _) => "answer",
+        (_, Some("full"), _) => "full",
+        (_, Some("approve"), FolderRead | FileEdit) => "approve",
+        (_, Some("read"), FolderRead) => "read",
         _ => "allow_once",
     }
 }

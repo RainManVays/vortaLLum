@@ -6,7 +6,7 @@ A Linux desktop app for chatting with local GGUF models, built with **Rust** and
 
 Настольное приложение на **Rust** и Tauri для чата с локальными моделями GGUF на Linux.
 
-[English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2) · [MIT](LICENSE)
+[English](#english) · [Русский](#russian) · [Download / Скачать](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.3) · [MIT](LICENSE)
 
 ## Screenshots / Скриншоты
 
@@ -21,7 +21,7 @@ A Linux desktop app for chatting with local GGUF models, built with **Rust** and
 <a id="english"></a>
 ## English
 
-Chat with a model on your computer, ask questions about text files, or let an agent work in a project folder. Review proposed edits before saving them. Each model can have its own context window, generation settings, system prompt and tools. Expand the statistics under a reply to see input and cached tokens, time to first token and generation speed.
+Chat with a model on your computer, ask questions about text files, or let an agent work in a project folder. Use Ask to review edits before saving them. Type `/` or `@` to choose a connected skill. Each model can have its own RAM limit, context window, generation settings, system prompt and tools. Expand the statistics under a reply to see input and cached tokens, time to first token and generation speed.
 
 ### Get started
 
@@ -31,12 +31,12 @@ Chat with a model on your computer, ask questions about text files, or let an ag
 
 Use **Models** to choose a model for the current chat. In **Settings**, choose global defaults or override individual fields for a model. Click the context counter to adjust the context window and reply limit.
 
-**Privacy and access.** Chats and attachments are stored locally in plain text. TRACE logs include conversation content. In Agent mode, select a project folder and review each permission request. Command tools can read hidden files in that folder. Web tools require approval and send data to external sites.
+**Privacy and access.** Chats and attachments are stored locally in plain text. TRACE logs include conversation content. Review saved chat permissions in the composer. Full access allows all enabled tools to run automatically. Commands can read hidden files in the project folder. Web tools send data to external sites.
 
 <a id="russian"></a>
 ## Русский
 
-Общайтесь с моделью на своём компьютере, задавайте вопросы по текстовым файлам или поручите агенту работу в папке проекта. Перед сохранением правок вы увидите изменения и сможете их отклонить. Для каждой модели можно задать окно контекста, параметры генерации, системный промпт и набор инструментов. Под ответом раскрывается статистика входных и кешированных токенов, времени до первого токена и скорости генерации.
+Общайтесь с моделью на своём компьютере, задавайте вопросы по текстовым файлам или поручите агенту работу в папке проекта. В режиме «Спрашивать» можно проверить правки перед сохранением. Для выбора подключённого скилла введите `/` или `@`. Для каждой модели можно задать лимит RAM, окно контекста, параметры генерации, системный промпт и набор инструментов. Под ответом раскрывается статистика входных и кешированных токенов, времени до первого токена и скорости генерации.
 
 ### Первый запуск
 
@@ -46,13 +46,13 @@ Use **Models** to choose a model for the current chat. In **Settings**, choose g
 
 В разделе **Модели** выберите модель для текущего чата. В **Настройках** задайте общие параметры или измените отдельные поля для конкретной модели. Чтобы изменить окно контекста и лимит ответа, нажмите на счётчик контекста.
 
-**Данные и доступ.** История и вложения хранятся локально в открытом виде. В режиме TRACE в журнал попадает переписка. Для работы агента выберите папку проекта и проверяйте запросы разрешений. Команды могут читать скрытые файлы в этой папке. Веб-инструменты передают данные внешним сайтам с вашего разрешения.
+**Данные и доступ.** История и вложения хранятся локально в открытом виде. В режиме TRACE в журнал попадает переписка. Проверяйте сохранённые разрешения в меню рядом с полем ввода. Полный доступ разрешает автоматический запуск всех включённых инструментов. Команды могут читать скрытые файлы в папке проекта. Веб-инструменты передают данные внешним сайтам.
 
 <a id="rc-070"></a>
 <a id="install"></a>
 ## Installation / Установка
 
-**[0.7.0-rc.2](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.2) · Pre-release / Предварительная версия**
+**[0.7.0-rc.3](https://github.com/RainManVays/vortaLLum/releases/tag/v0.7.0-rc.3) · Pre-release / Предварительная версия**
 
 Linux x86-64 · glibc 2.39+ · GTK 3 · WebKitGTK 4.1 · Zenity
 
@@ -60,19 +60,19 @@ Download one package and its SHA-256 file to the same folder. Run the correspond
 
 Скачайте один пакет и его файл SHA-256 в одну папку. Выполните в ней команды для выбранного варианта. Оба пакета без цифровой подписи.
 
-### [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortallum_0.7.0-rc.2_amd64.deb.sha256)
+### [DEB](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortallum_0.7.0-rc.3_amd64.deb) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortallum_0.7.0-rc.3_amd64.deb.sha256)
 
 ```bash
-sha256sum --check vortallum_0.7.0-rc.2_amd64.deb.sha256 && sudo apt install ./vortallum_0.7.0-rc.2_amd64.deb
+sha256sum --check vortallum_0.7.0-rc.3_amd64.deb.sha256 && sudo apt install ./vortallum_0.7.0-rc.3_amd64.deb
 vortallum
 ```
 
-### [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.2/vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256)
+### [AppImage](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortaLLum-0.7.0-rc.3-x86_64.AppImage) · [SHA-256](https://github.com/RainManVays/vortaLLum/releases/download/v0.7.0-rc.3/vortaLLum-0.7.0-rc.3-x86_64.AppImage.sha256)
 
 ```bash
-sha256sum --check vortaLLum-0.7.0-rc.2-x86_64.AppImage.sha256 &&
-  chmod +x vortaLLum-0.7.0-rc.2-x86_64.AppImage &&
-  ./vortaLLum-0.7.0-rc.2-x86_64.AppImage
+sha256sum --check vortaLLum-0.7.0-rc.3-x86_64.AppImage.sha256 &&
+  chmod +x vortaLLum-0.7.0-rc.3-x86_64.AppImage &&
+  ./vortaLLum-0.7.0-rc.3-x86_64.AppImage
 ```
 
 Without FUSE, add `--appimage-extract-and-run` to the launch command.

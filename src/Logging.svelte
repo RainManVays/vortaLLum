@@ -4,6 +4,7 @@
   import { api } from './backend'
   import type { Profiles } from './contract'
   import type { T } from './help'
+  import { traceActive } from './trace.svelte'
   import Row from './Row.svelte'
 
   type Config = NonNullable<Profiles['logging']>
@@ -11,6 +12,9 @@
   const defaults: Config = { level: 'info', size_mib: 5, files: 3 }
   const levels = ['off', 'error', 'warn', 'info', 'debug', 'trace'] as const
   let config = $derived(profiles.logging ?? defaults)
+  const tracing = traceActive(() => config)
+  const expired = $derived(config.level === 'trace' && !tracing.active)
+  let timed = $state(false)
   let path = $state('')
   let issue = $state('')
   let invalid = $state('')
@@ -34,12 +38,13 @@
 
   function chooseLevel(input: HTMLSelectElement) {
     const level = input.value as Config['level']
-    if (level === 'trace' && config.level !== 'trace') {
-      input.value = config.level
+    if (level === 'trace' && !tracing.active) {
+      timed = false
+      input.value = expired ? 'off' : config.level
       warning.showModal()
       return
     }
-    profiles.logging = { ...config, level }
+    profiles.logging = { ...config, level, trace_until: undefined }
   }
 
   function setLimit(input: HTMLInputElement, key: 'files' | 'size_mib') {
@@ -52,14 +57,14 @@
   }
 </script>
 
-<Row {t} field="logging.level" value={label(config.level)}>
-  <select value={config.level} onchange={(e) => chooseLevel(e.currentTarget)}>
+<Row {t} field="logging.level" value={label(expired ? 'off' : config.level)}>
+  <select value={expired ? 'off' : config.level} onchange={(e) => chooseLevel(e.currentTarget)}>
     {#each levels as level}
       <option value={level}>{label(level)}</option>
     {/each}
   </select>
 </Row>
-{#if config.level === 'trace'}
+{#if tracing.active}
   <p class="sensitive" role="status">
     <TriangleAlert size={18} />
     {t(
@@ -67,6 +72,12 @@
       'TRACE records private data from all chats. Turn it off after diagnostics.',
     )}
   </p>
+  {#if config.trace_until}
+    <p>
+      {t('Запись завершится', 'Recording stops at')}
+      {new Date(config.trace_until).toLocaleString(t('ru', 'en'))}
+    </p>
+  {/if}
 {:else}
   <p class="sub">
     {t(
@@ -127,13 +138,19 @@
       'Review files before sharing. Recording starts when settings are saved.',
     )}
   </p>
+  <label class="row"
+    ><input type="checkbox" bind:checked={timed} />{t(
+      'Выключить запись через 15 минут после подтверждения',
+      'Turn off logging 15 minutes after confirmation',
+    )}</label
+  >
   <div class="actions">
     <button type="button" class="secondary" onclick={() => warning.close()}>{t('Отмена', 'Cancel')}</button>
     <button
       type="button"
       class="primary"
       onclick={() => {
-        profiles.logging = { ...config, level: 'trace' }
+        profiles.logging = { ...config, level: 'trace', trace_until: timed ? Date.now() + 900000 : undefined }
         warning.close()
       }}>{t('Включить TRACE', 'Enable TRACE')}</button
     >

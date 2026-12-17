@@ -12,9 +12,14 @@
 
 <ul aria-label={t('Вложения', 'Attachments')} class:editable={!!remove}>
   {#each files as file}
+    {@const characters = Array.from(file.name)}
     <li title={file.name + ' · ' + file.mime + ' · ' + file.bytes + ' ' + t('байт', 'bytes')}>
       {#if file.mime.startsWith('image/')}<Image />{:else}<FileText />{/if}
-      <bdi class="ellipsis">{file.name}</bdi>
+      <bdi
+        ><span class="ellipsis">{characters.slice(0, -12).join('')}</span>{characters
+          .slice(-12)
+          .join('')}</bdi
+      >
       <span
         >{file.bytes < 1024
           ? file.bytes + ' ' + t('Б', 'B')
@@ -67,7 +72,12 @@
     padding: 1px 3px 1px 8px;
     background: var(--surface-1);
   }
-  span {
+  bdi {
+    display: flex;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  li > span {
     white-space: nowrap;
     font-size: 0.7857rem;
     color: var(--text-3);

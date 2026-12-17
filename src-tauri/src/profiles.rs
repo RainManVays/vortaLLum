@@ -23,6 +23,7 @@ pub fn reload_changed(applied: &Value, desired: &Value) -> bool {
         "context",
         "vram_target_mib",
         "reserve_mib",
+        "ram_limit_mib",
         "gpu_id",
         "gpu_layers",
         "ram_expert_mib",
@@ -39,6 +40,7 @@ pub fn with_defaults(mut profiles: Value, defaults: &Value) -> Value {
         profiles["logging"] = crate::journal::defaults();
     }
     if let Some(common) = profiles.get_mut("common").and_then(Value::as_object_mut) {
+        common.entry("ram_limit_mib").or_insert(Value::Null);
         common.entry("threads_auto").or_insert(json!(false));
         if common["threads_auto"] == true {
             common.insert("threads".into(), defaults["threads"].clone());

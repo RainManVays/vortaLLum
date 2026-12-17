@@ -15,6 +15,7 @@
   --text-2: #24262a;
   --text-3: #525960;
   --text-off: #6b7177;
+  --field-border: #777e85;
   --accent: #76ddba;
   --accent-hover: #62cba8;
   --on-accent: #09241c;
@@ -61,6 +62,7 @@
   --text-2: #e2e4e6;
   --text-3: #a7adb3;
   --text-off: #858b92;
+  --field-border: #787f86;
   --accent: #78e2bf;
   --accent-hover: #96efd3;
   --accent-text: #89e8ca;

@@ -9,7 +9,7 @@ use std::{
 pub fn defaults(root: &Path) -> Value {
     let dir = metadata(root)["root"].as_str().unwrap_or("").to_string();
     json!({"engine":"native","preset":"qwen2.5-1.5b-instruct-q8","mode":"cpu",
-    "vram_target_mib":10240,"reserve_mib":384,"threads":crate::hardware::logical_cpus(),"threads_auto":true,"gpu_id":null,
+    "vram_target_mib":10240,"reserve_mib":384,"ram_limit_mib":null,"threads":crate::hardware::logical_cpus(),"threads_auto":true,"gpu_id":null,
     "tools":vortallum_agent::default_tool_names(),"top_p":null,"top_k":null,"min_p":null,
     "presence_penalty":null,"repeat_penalty":null,"seed":null,
     "chat_font_size":15,"ui_font_size":14,
@@ -31,7 +31,7 @@ pub fn validate(s: &Value) -> Result<(), String> {
         ("mode", &["cpu", "hybrid", "auto"]),
         ("locale", &["system", "ru", "en"]),
         ("theme", &["system", "light", "dark"]),
-        ("policy", &["ask_each", "read"]),
+        ("policy", &["ask_each", "read", "approve", "full"]),
     ] {
         if !options.iter().any(|v| s[field] == *v) {
             return Err(format!("invalid_config: {field}"));
@@ -77,6 +77,16 @@ pub fn validate(s: &Value) -> Result<(), String> {
                 .is_some_and(vortallum_engine::devices::valid_id)
     {
         return Err("invalid_config: device".into());
+    }
+    if !s["ram_limit_mib"].is_null() {
+        let limit = num("ram_limit_mib", 1, 1_048_576)?;
+        if s["engine"] == "bigmoe"
+            && s["ram_expert_mib"]
+                .as_u64()
+                .is_some_and(|cache| cache >= limit)
+        {
+            return Err("invalid_config: ram_expert_mib must be below ram_limit_mib".into());
+        }
     }
     let vram = num("vram_target_mib", 1, 1_048_576)?;
     let reserve = num("reserve_mib", 0, vram - 1)?;
@@ -360,6 +370,7 @@ pub fn profile(root: &Path, s: &Value, custom: Option<PathBuf>) -> Result<Value,
         "threads",
         "vram_target_mib",
         "reserve_mib",
+        "ram_limit_mib",
         "top_p",
         "min_p",
         "top_k",

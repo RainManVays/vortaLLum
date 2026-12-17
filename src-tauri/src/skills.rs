@@ -179,10 +179,12 @@ pub fn validate(v: &Value) -> Result<()> {
     }
     Ok(())
 }
-pub fn instructions(v: &Value) -> Result<String> {
+// The composer receives only public metadata for files explicitly enabled in
+// the saved profile. Text in a chat is never interpreted as a filesystem path.
+fn visit_enabled(v: &Value, mut visit: impl FnMut(&str, &str, &str, &str)) -> Result<()> {
     validate(v)?;
-    let mut text = String::new();
     let roots = paths(&v["roots"], 32)?;
+    let mut aliases = BTreeSet::new();
     for file in paths(&v["enabled"], 512)? {
         let real = file.canonicalize().map_err(|_| "skill_unavailable")?;
         if !roots
@@ -192,14 +194,64 @@ pub fn instructions(v: &Value) -> Result<String> {
             return Err("skill_unavailable".into());
         }
         let source = read(&file)?;
-        let (name, _) = metadata(&source, &file);
-        text.push_str(&format!("\n## Skill: {name}\n{source}\n"));
-        if text.len() > BYTES {
-            return Err("skills_too_large".into());
+        let (name, description) = metadata(&source, &file);
+        let slug = name
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if slug.is_empty() { "skill" } else { &slug };
+        let mut alias = base.to_owned();
+        let mut suffix = 1;
+        while !aliases.insert(alias.clone()) {
+            suffix += 1;
+            alias = format!("{base}-{suffix}");
         }
+        visit(&alias, &name, &description, &source);
+    }
+    Ok(())
+}
+
+pub fn suggestions(v: &Value) -> Result<Value> {
+    let mut items = vec![];
+    visit_enabled(v, |alias, name, description, _| {
+        items.push(json!({"alias":alias,"name":name,"description":description}));
+    })?;
+    Ok(Value::Array(items))
+}
+
+pub fn instructions(v: &Value, message: &str) -> Result<String> {
+    if v["enabled"].is_null() || v["enabled"].as_array().is_some_and(Vec::is_empty) {
+        validate(v)?;
+        return Ok(String::new());
+    }
+    let mentions = message
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix(['/', '@']))
+        .map(|s| {
+            s.trim_end_matches(['.', ',', '!', '?', ':', ';', ')', ']', '»'])
+                .to_lowercase()
+        })
+        .collect::<BTreeSet<_>>();
+    let mut text = String::new();
+    let mut selected = false;
+    visit_enabled(v, |alias, name, _, source| {
+        let explicit = mentions.contains(alias);
+        if explicit && !selected {
+            text.clear();
+            selected = true;
+        }
+        if (!selected || explicit) && text.len() <= BYTES {
+            text.push_str(&format!("\n## Skill: {name}\n{source}\n"));
+        }
+    })?;
+    if text.len() > BYTES {
+        return Err("skills_too_large".into());
     }
     Ok(text)
 }
+
 pub fn open(raw: &str) -> Result<Value> {
     let path = Path::new(raw);
     if !path.is_absolute() || !path.is_dir() {
@@ -218,6 +270,70 @@ pub fn open(raw: &str) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn chat_mentions_select_only_enabled_skills_for_this_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |folder: &str, name: &str, body: &str| {
+            let path = dir.path().join(folder);
+            fs::create_dir(&path).unwrap();
+            let file = path.join("SKILL.md");
+            fs::write(
+                &file,
+                format!("---\nname: {name}\ndescription: Some useful text\n---\n{body}"),
+            )
+            .unwrap();
+            file
+        };
+        let a = make("one", "appimage-packaging", "Package it");
+        let b = make("two", "Russian Text", "Write it");
+        let c = make("three", "Russian Text", "Other instructions");
+        let _disabled = make("four", "hidden", "Disabled");
+        let config = json!({"roots":[dir.path()],"enabled":[a,b,c]});
+        let menu = suggestions(&config).unwrap();
+        assert_eq!(menu.as_array().unwrap().len(), 3);
+        assert_eq!(menu[1]["alias"], "russian-text");
+        assert_eq!(menu[2]["alias"], "russian-text-2");
+        assert!(!menu.to_string().contains("Write it"));
+        let selected = instructions(&config, "текст @Russian-Text, /russian-text @hidden").unwrap();
+        assert_eq!(selected.matches("## Skill").count(), 1);
+        assert!(selected.contains("Write it"));
+        assert!(!selected.contains("Disabled"));
+        let both = instructions(&config, "/appimage-packaging @russian-text-2!").unwrap();
+        assert!(both.contains("Package it") && both.contains("Other instructions"));
+        assert!(!both.contains("Write it"));
+        let normal = instructions(
+            &config,
+            "mail@russian-text /appimage-packaging/docs https://example.com",
+        )
+        .unwrap();
+        assert_eq!(normal.matches("## Skill").count(), 3);
+    }
+
+    #[test]
+    fn selected_skills_share_a_per_request_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = vec![];
+        for name in ["first", "second"] {
+            let folder = dir.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("SKILL.md");
+            fs::write(&path, "x".repeat(80 * 1024)).unwrap();
+            files.push(path);
+        }
+        let skills = json!({"roots":[dir.path()],"enabled":files});
+        assert_eq!(
+            instructions(&skills, "no specific skill").unwrap_err(),
+            "skills_too_large"
+        );
+        assert!(instructions(&skills, "/second")
+            .unwrap()
+            .contains("Skill: second"));
+        assert_eq!(
+            instructions(&skills, "/first @second").unwrap_err(),
+            "skills_too_large"
+        );
+    }
+
+    #[test]
     fn only_enabled_skills_enter_system() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("group/проверка");
@@ -231,11 +347,11 @@ mod tests {
         let mut config = json!({"roots":[dir.path()],"enabled":[]});
         let data = scan(&config["roots"]).unwrap();
         assert_eq!(data["items"][0]["description"], "A local rule");
-        assert!(instructions(&config).unwrap().is_empty());
+        assert!(instructions(&config, "").unwrap().is_empty());
         config["enabled"] = json!([file]);
-        assert!(instructions(&config).unwrap().contains("Say hello"));
+        assert!(instructions(&config, "").unwrap().contains("Say hello"));
         fs::write(&file, "a".repeat(BYTES + 1)).unwrap();
-        assert!(instructions(&config).is_err());
+        assert!(instructions(&config, "").is_err());
         config["enabled"] = json!([dir.path().join("../SKILL.md")]);
         assert!(validate(&config).is_err());
     }

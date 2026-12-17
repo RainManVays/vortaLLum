@@ -142,6 +142,7 @@ pub(crate) fn restart(root: &Path, dir: &Path, current: &Value) -> Result<(), St
         "gpu_id",
         "vram_target_mib",
         "reserve_mib",
+        "ram_limit_mib",
     ] {
         if let Some(value) = current.get(key) {
             clean[key] = value.clone();
@@ -161,9 +162,33 @@ pub(crate) fn restart(root: &Path, dir: &Path, current: &Value) -> Result<(), St
     write(dir, &previous)
 }
 
+fn server_file(s: &Value) -> Option<&str> {
+    let engine = s["settings"]["engine"].as_str()?;
+    let mode = s["settings"]["mode"].as_str().unwrap_or("cpu");
+    s["server"]
+        .as_str()
+        .or_else(|| s["paths"][engine][mode].as_str())
+}
+
+// Passive hints only. These observations neither advance the wizard nor
+// persist as verification results. Step two still hashes and probes the file.
+fn with_path_hints(mut state: Value) -> Value {
+    if state["complete"] != true {
+        let found = |path: &str, check: fn(&Path) -> bool| {
+            let path = Path::new(path);
+            path.is_absolute() && check(path)
+        };
+        state["found"] = json!({
+            "server": server_file(&state).filter(|path| found(path, Path::is_file)),
+            "folder": state["settings"]["models_root"].as_str().filter(|path| found(path, Path::is_dir)),
+        });
+    }
+    state
+}
+
 pub(crate) fn state(root: &Path, dir: &Path) -> Reply {
     let _guard = SETUP.lock().map_err(|_| "setup_busy")?;
-    draft(root, dir)
+    draft(root, dir).map(with_path_hints)
 }
 
 fn digest(path: &Path) -> Result<String, String> {
@@ -254,6 +279,7 @@ fn update(root: &Path, dir: &Path, args: &Value) -> Reply {
         "gpu_id",
         "vram_target_mib",
         "reserve_mib",
+        "ram_limit_mib",
         "threads",
         "threads_auto",
         "context",
@@ -313,12 +339,7 @@ fn check_engine(s: &mut Value) -> Result<(), String> {
         .as_str()
         .ok_or("invalid_config: engine")?
         .to_owned();
-    let mode = s["settings"]["mode"].as_str().unwrap_or("cpu");
-    let file = s["server"]
-        .as_str()
-        .or_else(|| s["paths"][&engine][mode].as_str())
-        .ok_or("runtime_missing")?
-        .to_owned();
+    let file = server_file(s).ok_or("runtime_missing")?.to_owned();
     let path = Path::new(&file);
     let hash = digest(path)?;
     let probe = hardware::probe(&engine, &file)?;
@@ -439,7 +460,7 @@ pub(crate) fn check(root: &Path, dir: &Path, args: &Value) -> Reply {
         s["error"] = json!(e);
     }
     write(dir, &s)?;
-    Ok(s)
+    Ok(with_path_hints(s))
 }
 
 pub(crate) fn finish(
@@ -515,6 +536,22 @@ mod tests {
         assert_eq!(done["complete"], true);
         assert!(save(base, base, &args).is_err());
         assert!(server(base, "demo", "cpu").unwrap().is_none());
+    }
+    #[test]
+    fn setup_hints_report_paths_without_running_or_verifying_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let executable = base.join("missing");
+        let inputs = json!({"settings":{"models_root": base}, "server": executable});
+        save(base, base, &inputs).unwrap();
+        let absent = state(base, base).unwrap();
+        assert_eq!(absent["found"], json!({"folder":base, "server":null}));
+        fs::write(&executable, b"not an executable").unwrap();
+        let present = state(base, base).unwrap();
+        assert_eq!(present["found"]["server"], json!(executable));
+        assert_eq!(present["checked"], 0);
+        assert!(present["probe"].is_null());
+        assert!(read(base).unwrap().get("found").is_none());
     }
     #[test]
     fn changed_input_invalidates_only_dependent_steps() {

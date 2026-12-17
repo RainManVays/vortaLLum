@@ -5,6 +5,7 @@ export interface Settings {
   mode: 'cpu' | 'hybrid' | 'auto'
   vram_target_mib: number
   reserve_mib: number
+  ram_limit_mib: number | null
   threads: number
   threads_auto: boolean
   gpu_id: string | null
@@ -16,7 +17,7 @@ export interface Settings {
   temperature: number
   thinking: boolean
   system: string
-  policy: 'ask_each' | 'read'
+  policy: 'ask_each' | 'read' | 'approve' | 'full'
   locale: 'system' | 'ru' | 'en'
   theme: 'system' | 'dark' | 'light'
   chat_font_size: number
@@ -35,7 +36,12 @@ export interface Settings {
   idle_seconds: number
 }
 export interface Profiles {
-  logging?: { level: 'off' | 'error' | 'warn' | 'info' | 'debug' | 'trace'; size_mib: number; files: number }
+  logging?: {
+    trace_until?: number
+    level: 'off' | 'error' | 'warn' | 'info' | 'debug' | 'trace'
+    size_mib: number
+    files: number
+  }
   skills?: { roots: string[]; enabled: string[] }
   tools_catalog?: CustomTool[]
   revision: number
@@ -54,7 +60,7 @@ export interface ToolSnapshot {
   selected: boolean
   available: boolean
   reasons: string[]
-  permission: 'allow_once' | 'read' | 'auto' | 'answer'
+  permission: 'allow_once' | 'read' | 'approve' | 'full' | 'auto' | 'answer'
 }
 export interface ToolStatus extends ToolSnapshot {
   workspace: boolean
@@ -127,6 +133,7 @@ export interface Attachment {
   bytes: number
 }
 export interface Message {
+  seq?: number
   created_at?: number
   attachments?: Attachment[]
   profile?: Pick<Settings, 'preset' | 'engine' | 'context'>
@@ -142,7 +149,18 @@ export interface Message {
   code?: string
   tool_diagnostics?: ToolDiagnostics<ToolSnapshot>
 }
+export interface SearchJump {
+  query: string
+  positions: number[]
+  index: number
+  prior?: { index: number; offset: number }
+}
 export interface Chat {
+  pinned?: boolean
+  archived?: boolean
+  title_match?: boolean
+  matches?: number[]
+  snippet?: string
   attachments?: Attachment[]
   id: string
   title: string
@@ -172,6 +190,7 @@ export interface Estimate {
   context_mib: number
   buffers_mib: number
   ram_mib: number | null
+  ram_budget_mib?: number | null
   vram_mib: number | null
   deficit_mib: number | null
   budget_mib: number | null
@@ -185,6 +204,8 @@ export interface Status {
   pid?: number
   port?: number
   ram_mib?: number
+  ram_limit_mib?: number
+  ram_charged_mib?: number
   vram_mib?: number
   peak_vram_mib?: number
   streaming?: boolean | null
@@ -223,15 +244,20 @@ export interface AppEvent {
 }
 /*
 bootstrap {} -> Bootstrap (chat incl messages) | {setup:Draft} on first launch
+restart_setup {} -> null
 setup_state {} / setup_save {settings,server} / setup_check {settings,server,step} / setup_finish {settings,server} -> Draft
 pick_server {} -> string|null
 hardware {} -> Hardware
 estimate_memory {settings,hardware,bytes} -> Estimate
+enabled_skills {} -> {alias,name,description}[]
 scan_skills {roots} -> {suggested,items,missing,truncated}
 open_folder {path} / open_logs {} -> null
 log_path {} -> string
 last_working_profile {} -> Partial<Settings>|null
 list_chats {query?:string} -> Chat[]
+flag_chat {id,flag:'pinned'|'archived',value:boolean} -> null
+preview_delete {id} -> {title,messages,files,token}
+delete_chat {id,token} -> null
 read_chat {id} -> Chat incl messages
 create_chat {title?:string,settings:Settings} -> Chat incl messages
 edit_chat {id,patch:{title?,draft?,settings?:Settings}} -> Chat
@@ -249,7 +275,7 @@ preview_attachments {paths:string[]} -> {files,skipped,truncated}
 stage_attachment {id,files} -> Attachment[]
 remove_attachment {id,attachment_id} -> Attachment[]
 pick_history {purpose:'import'|'markdown'|'json'} -> string|null
-preview_import {path} / import_history {path,hash} -> {total,imported,duplicates,skipped,unsupported,ids,hash}
+preview_import {path} / import_history {path,hash} -> {total,imported,duplicates,skipped,unsupported,ids,hash,existing_id?,preview?:{title,first,last,messages,files,bytes}}
 preview_export {id,path,format} / export_chat {id,path,format,preview} -> {path,bytes,exists,hash,previous}
 scan_models {root:string} -> Model[]
 status {} -> Status (poll every 2s)
@@ -257,13 +283,15 @@ load_model {id,settings:Settings} -> {run_id:string} async
 unload_model {} -> null
 send_message {id,settings:Settings,text:string,attachment_ids:string[],run_id:string} -> {run_id:string} async, client UUID
 cancel_run {run_id} -> null
-decide_tool {run_id,call_id,allow:boolean} -> null
+decide_tool {run_id,call_id,allow:boolean,always?:boolean} -> null
+tool_grants {id} -> {name,count,scopes:[{kind,path?,host?,runner?}]}[]
+revoke_tool_grants {id,name} -> null
 
 listen('vortallum', (event)=> ... event.payload as AppEvent)
 fixtures/events.jsonl envelope; run.started, model.state {state}, message.delta and reasoning.delta
 {text,reset?:boolean}, tool.requested {call_id,name,arguments,diff?:string,auto?:boolean},
 tools.selected {tools,agent,demo,sent,sandbox} as in Message.tool_diagnostics,
-tool.decided {call_id,decision:'allow_once'|'read'|'deny'}, tool.result {call_id,status,text,decision?},
+tool.decided {call_id,decision:'allow_once'|'allow_always'|'saved'|'read'|'approve'|'full'|'deny'}, tool.result {call_id,status,text,decision?},
 run.finished {status:'completed'|'cancelled'|'failed',error?:string} also sent after load_model.
 Default native CPU Qwen2.5 1.5B. engine demo + workspace null = virtual пример.txt.
 */

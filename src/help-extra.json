@@ -1,4 +1,16 @@
 {
+  "ram_limit_mib": {
+    "impact": "reload",
+    "label": ["Лимит RAM сервера", "Server RAM limit"],
+    "summary": [
+      "Лимит в МиБ для всего сервера модели и его дочерних процессов. Пустое поле снимает ограничение приложения.",
+      "Limit in MiB for the model server and its children. Leave blank to clear the app limit."
+    ],
+    "effect": [
+      "Linux, systemd и cgroup v2. При заданном лимите swap для сервера отключён. Для MoE выберите автоматический режим BigMoeOnEdge или поток экспертов. Пропущенные в кэше эксперты читаются из GGUF. При нехватке памяти для обязательных данных сервер может остановиться.",
+      "Requires Linux, systemd and cgroup v2. A limit disables swap for the server. For MoE use BigMoeOnEdge Auto or Stream experts. Cache misses read experts from GGUF. If essential allocations exceed the budget the server may stop."
+    ]
+  },
   "chat_font_size": {
     "impact": "live",
     "label": [
@@ -85,8 +97,8 @@
       "Fixed source of up to 16 KiB UTF-8. The model may request execution without parameters."
     ],
     "effect": [
-      "Каждый запуск требует подтверждения. Код читает всю папку проекта, включая скрытые файлы. Модель получит вывод. Пример для Bash — nproc.",
-      "Every execution needs approval. Code can read the entire project folder, including hidden files. The model receives output. Bash example — nproc."
+      "Код читает всю папку проекта, включая скрытые файлы. Модель получит вывод. Пример для Bash — nproc.",
+      "Code can read the entire project folder, including hidden files. The model receives output. Bash example — nproc."
     ]
   },
   "tool.search": {
@@ -111,8 +123,8 @@
       "Question about settings"
     ],
     "summary": [
-      "Help Me просит загруженную модель объяснить настройку по встроенному руководству.",
-      "Help Me asks the loaded model to explain a setting using the bundled guide."
+      "Команда «Спросить модель» просит загруженную модель объяснить настройку по встроенному руководству.",
+      "Ask model asks the loaded model to explain a setting using the bundled guide."
     ],
     "effect": [
       "Укажите цель и ограничения. Например, «Как сократить расход VRAM?». Проверьте ответ перед ручным изменением профиля.",
@@ -186,8 +198,8 @@
       "Enabled skills"
     ],
     "summary": [
-      "Выберите инструкции SKILL.md, которые войдут в системный промпт всех чатов.",
-      "Choose SKILL.md instructions to include in every chat’s system prompt."
+      "Подключите SKILL.md. Введите / или @ в чате для выбора инструкций к одному запросу.",
+      "Enable SKILL.md files. Type / or @ in chat to choose instructions for one request."
     ],
     "effect": [
       "Перед подключением проверьте источник. Текст инструкций занимает место в контексте. Права инструментов задаются отдельно.",

@@ -14,6 +14,8 @@
     duplicates: number
     unsupported: string[]
     ids: string[]
+    existing_id?: string
+    preview?: { title: string; first: number; last: number; messages: number; files: number; bytes: number }
   }
   type Export = { path: string; bytes: number; exists: boolean; hash: string; previous: string | null }
   let {
@@ -107,12 +109,14 @@
       reading = false
     }
   }
-  onMount(() => onDrag('drag-drop', (paths) => {
-    if (!modal.open || reading || done) return
-    clear()
-    if (paths.length === 1) path = paths[0]
-    else error = t('Выберите один путь.', 'Choose one path.')
-  }))
+  onMount(() =>
+    onDrag('drag-drop', (paths) => {
+      if (!modal.open || reading || done) return
+      clear()
+      if (paths.length === 1) path = paths[0]
+      else error = t('Выберите один путь.', 'Choose one path.')
+    }),
+  )
 </script>
 
 <button
@@ -208,6 +212,21 @@
               ? t('Диалог импортирован', 'Conversation imported')
               : t('Диалог готов к импорту', 'Conversation ready to import')}</strong
       >
+      {#if summary.preview}
+        {@const data = summary.preview}
+        <p><strong>{data.title}</strong></p>
+        <p>
+          {new Date(data.first * 1000).toLocaleString(t('ru', 'en'))} – {new Date(
+            data.last * 1000,
+          ).toLocaleString(t('ru', 'en'))}
+        </p>
+        <p>
+          {t('Сообщений', 'Messages')} · {data.messages}　{t('Вложений', 'Files')} · {data.files}　JSON · {data.bytes.toLocaleString(
+            t('ru', 'en'),
+          )}
+          {t('байт', 'bytes')}
+        </p>
+      {/if}
       {#if summary.unsupported.length}<p>
           {t('Пропущенные поля и ошибки', 'Skipped fields and errors')} · {summary.unsupported.join(', ')}
         </p>{/if}
@@ -233,7 +252,16 @@
     <button disabled={reading} onclick={() => modal.close()}
       >{done ? t('Готово', 'Done') : t('Отмена', 'Cancel')}</button
     >
-    {#if done}
+    {#if summary?.existing_id}
+      <button
+        disabled={busy || reading}
+        onclick={() => {
+          modal.close()
+          refresh()
+          open(summary?.existing_id)
+        }}>{t('Открыть имеющийся диалог', 'Open existing chat')}</button
+      >
+    {:else if done}
       {#if summary?.ids[0]}<button
           class="primary"
           onclick={() => {

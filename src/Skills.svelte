@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { resultKeys } from './resultKeys'
+  const searchKeys = resultKeys('.entry input:enabled')
   import Help from './Help.svelte'
   import { onMount } from 'svelte'
   import { FolderOpen, RefreshCw, Plus, X } from 'lucide-svelte'
@@ -81,8 +83,8 @@
 
 <p class="sub">
   {t(
-    'Подключённые SKILL.md добавляются в системную инструкцию при каждом запросе во всех чатах. Выбирайте доверенные файлы. Суммарный лимит 128 КиБ.',
-    'Enabled SKILL.md files are added to the system prompt for every request in all chats. Use trusted files. Combined limit 128 KiB.',
+    'Подключайте доверенные SKILL.md. В чате наберите / или @ и выберите скиллы для одного сообщения. Без выбора действуют все подключённые скиллы. Суммарный лимит на запрос — 128 КиБ.',
+    'Enable trusted SKILL.md files. Type / or @ in chat to select skills for one message. With no selection, all enabled skills apply. Combined limit per request is 128 KiB.',
   )}
 </p>
 <div class="row wrap" role="group" aria-label={t('Папка скиллов', 'Skills folder')}>
@@ -164,6 +166,7 @@
       aria-label={t('Поиск скиллов', 'Search skills')}
       placeholder={t('Поиск скиллов', 'Search skills')}
       bind:value={query}
+      onkeydown={searchKeys}
     />
     <button
       type="button"
@@ -189,6 +192,7 @@
       ><input
         type="checkbox"
         aria-label={skill.name}
+        onkeydown={searchKeys}
         checked={enabled.includes(skill.path)}
         disabled={working || !!skill.error}
         onchange={(e) => toggle([skill.path], e.currentTarget.checked)}
@@ -203,6 +207,9 @@
           >{/if}</span
       ></label
     >
+  {:else}
+    <p role="status">{t('Совпадений нет', 'No matches')}</p>
+    <button type="button" onclick={() => (query = '')}>{t('Очистить поиск', 'Clear search')}</button>
   {/each}
 {:else if !working}
   <p class="sub">

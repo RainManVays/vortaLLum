@@ -39,6 +39,7 @@ fn report(status: &Value, settings: &Value, hw: &Value, failure: &Value) -> Valu
             "threads",
             "vram_target_mib",
             "reserve_mib",
+            "ram_limit_mib",
             "gpu_layers",
             "ram_expert_mib",
             "gpu_expert_mib",

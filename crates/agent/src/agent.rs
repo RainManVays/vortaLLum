@@ -1,4 +1,4 @@
-use crate::{attachments, registry};
+use crate::{approvals::Grant, attachments, registry, Approval};
 use crate::{check_cancel, demo, finish, message, tool_result, tools, Api, Result, Store};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -9,7 +9,7 @@ use std::time::Instant;
 
 pub type Generate<'a> = dyn FnMut(Value, &mut dyn FnMut(&str, Value)) -> Api<Value> + 'a;
 
-fn hash(value: &Value) -> String {
+pub(super) fn hash(value: &Value) -> String {
     let mut canonical = value.clone();
     canonical.sort_all_objects();
     format!("{:x}", Sha256::digest(canonical.to_string()))
@@ -316,6 +316,31 @@ impl Store {
         generate: Option<&mut Generate<'_>>,
         answer: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Api<()> {
+        self.run_with_approval(
+            request,
+            cancel,
+            emit,
+            &mut |id| {
+                if decide(id) {
+                    Approval::Once
+                } else {
+                    Approval::Deny
+                }
+            },
+            generate,
+            answer,
+        )
+    }
+
+    pub fn run_with_approval(
+        &self,
+        request: Value,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(&str, Value),
+        decide: &mut dyn FnMut(&str) -> Approval,
+        generate: Option<&mut Generate<'_>>,
+        answer: &mut dyn FnMut(&str) -> Option<String>,
+    ) -> Api<()> {
         let selection =
             registry::enabled(&request, generate.is_none()).map_err(|e| e.to_string())?;
         let diagnostics = selection.snapshot();
@@ -419,7 +444,7 @@ struct Turn<'a> {
     request: &'a Value,
     cancel: &'a AtomicBool,
     emit: &'a mut dyn FnMut(&str, Value),
-    decide: &'a mut dyn FnMut(&str) -> bool,
+    decide: &'a mut dyn FnMut(&str) -> Approval,
     answer: &'a mut dyn FnMut(&str) -> Option<String>,
     history: Vec<Value>,
     omitted: u64,
@@ -663,7 +688,24 @@ impl Turn<'_> {
                 .ok_or("workspace_required")?
                 .preview(&call.name, &call.args)
         };
-        let auto = registry::permission(&call.name, &self.request["settings"]) == "read";
+        let policy = registry::permission(&call.name, &self.request["settings"]);
+        let by_policy = matches!(policy, "read" | "approve" | "full");
+        let grant = if !by_policy && preview.is_ok() {
+            Some(Grant::new(
+                self.request,
+                workspace.as_deref(),
+                &call.name,
+                runner,
+                args,
+            )?)
+        } else {
+            None
+        };
+        let saved = match &grant {
+            Some(grant) => self.store.tx(|tx| grant.exists(tx))?,
+            None => false,
+        };
+        let auto = by_policy || saved;
         let diff = preview
             .as_ref()
             .ok()
@@ -693,14 +735,19 @@ impl Turn<'_> {
             Err(e) => ("error", format!("Error: {e}")),
             Ok(edit) => {
                 check_cancel(self.cancel)?;
-                let allow = auto || (self.decide)(id);
-                check_cancel(self.cancel)?;
-                let decision = if auto {
-                    "read"
-                } else if allow {
-                    "allow_once"
+                let choice = if auto {
+                    Approval::Once
                 } else {
-                    "deny"
+                    (self.decide)(id)
+                };
+                check_cancel(self.cancel)?;
+                let allow = choice != Approval::Deny;
+                let decision = match choice {
+                    Approval::Once if saved => "saved",
+                    Approval::Once if auto => policy,
+                    Approval::Once => "allow_once",
+                    Approval::Always => "allow_always",
+                    Approval::Deny => "deny",
                 };
                 outcome_decision = Some(decision);
                 self.store.tx(|tx| {
@@ -717,6 +764,10 @@ impl Turn<'_> {
                     )?;
                     if changed != 1 {
                         return Err("stale_decision".into());
+                    }
+                    if choice == Approval::Always {
+                        check_cancel(self.cancel)?;
+                        grant.as_ref().ok_or("stale_decision")?.save(tx)?;
                     }
                     Ok(())
                 })?;

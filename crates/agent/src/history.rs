@@ -532,8 +532,28 @@ impl Store {
                 return Ok(summary);
             }
         };
+        let times = chat
+            .turns
+            .iter()
+            .flat_map(|t| t.messages.iter().map(|m| m.at));
+        let first = times.clone().min().unwrap_or(chat.updated);
+        let last = times.clone().max().unwrap_or(chat.updated);
+        let files: usize = chat
+            .turns
+            .iter()
+            .flat_map(|t| &t.messages)
+            .map(|m| m.files.len())
+            .sum();
+        summary["preview"] = json!({"title":chat.title, "first":first, "last":last,
+            "messages":times.count(), "files":files, "bytes":source.len()});
         self.tx(|tx| {
-            if exists(tx, &id)? || original_matches(tx, raw)? {
+            let imported = exists(tx, &id)?;
+            if imported || original_matches(tx, raw)? {
+                summary["existing_id"] = if imported {
+                    json!(id)
+                } else {
+                    raw["id"].clone()
+                };
                 summary["duplicates"] = json!(1);
             } else {
                 if commit {

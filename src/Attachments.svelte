@@ -55,6 +55,9 @@
   )
   const MiB = 1024 * 1024
   const isImage = (item: Attachment | Candidate) => item.mime.startsWith('image/')
+  let imagesOnly = $derived(!!preview?.files.length && preview.files.every(isImage))
+  let textFiles = $derived(chosen.filter((item) => !isImage(item)))
+  let withImages = $derived(chosen.length !== textFiles.length)
   const total = (items: (Attachment | Candidate)[]) => items.reduce((sum, item) => sum + item.bytes, 0)
   function size(bytes: number) {
     return bytes < 1024
@@ -63,8 +66,8 @@
         ? Math.ceil(bytes / 1024) + ' ' + t('КиБ', 'KiB')
         : (bytes / MiB).toFixed(2) + ' ' + t('МиБ', 'MiB')
   }
-  let full = $derived([...files, ...chosen])
-  let limit = $derived.by(() => {
+  function limits(selection: Candidate[]) {
+    const full = [...files, ...selection]
     if (full.length > 16)
       return t('В черновике допускается до 16 файлов.', 'A draft can include up to 16 files.')
     if (total(full) > 16 * MiB)
@@ -74,7 +77,8 @@
     if (full.some((f) => isImage(f) && f.bytes > 8 * MiB))
       return t('Размер изображения превышает 8 МиБ.', 'An image exceeds 8 MiB.')
     return ''
-  })
+  }
+  let limit = $derived(limits(chosen))
   let reasons = $derived<Record<string, string>>({
     duplicate: t('Повтор', 'Duplicate'),
     hidden: t('Скрытый файл', 'Hidden file'),
@@ -146,7 +150,7 @@
       if (!current()) return
       preview = data
       // Only a file selected directly may start checked. A directory can expose hundreds of files.
-      selected = data.files.filter((f) => !f.from_folder).map((f) => f.path)
+      selected = data.files.filter((f) => !f.from_folder && !isImage(f)).map((f) => f.path)
       manual = false
       search = ''
     } catch (e) {
@@ -155,13 +159,13 @@
       if (current()) attaching = false
     }
   }
-  async function stage() {
-    if (!chosen.length || limit || attaching || busy || !modal.open) return
+  async function stage(selection: Candidate[]) {
+    if (!selection.length || limits(selection) || attaching || busy || !modal.open) return
     const session = id
     attaching = saving = true
     error = ''
     try {
-      const data = await api<Attachment[]>('stage_attachment', { id: session, files: chosen })
+      const data = await api<Attachment[]>('stage_attachment', { id: session, files: selection })
       if (!live || session !== id) return
       saving = false
       close()
@@ -326,6 +330,7 @@
             type="checkbox"
             disabled={attaching}
             aria-label={item.path}
+            aria-describedby={isImage(item) ? 'image-notice' : undefined}
             checked={selected.includes(item.path)}
             onchange={(e) =>
               (selected = e.currentTarget.checked
@@ -333,7 +338,13 @@
                 : selected.filter((p) => p !== item.path))}
           />
           {#if isImage(item)}<Image />{:else}<FileText />{/if}
-          <span class="grow"><bdi>{item.name}</bdi><small><bdi>{item.path}</bdi></small></span>
+          <span class="grow"
+            ><bdi>{item.name}</bdi>
+            {#if isImage(item)}<strong>
+                · {t('Только для хранения в черновике', 'Draft storage only')}</strong
+              >{/if}
+            <small><bdi>{item.path}</bdi></small>
+          </span>
           <span class="sub">{size(item.bytes)}</span>
         </label>
       {:else}
@@ -350,11 +361,11 @@
         </div>
       </details>
     {/if}
-    {#if full.some(isImage)}
-      <p class="warning">
+    {#if preview.files.some(isImage) || files.some(isImage)}
+      <p class="warning" id="image-notice">
         {t(
-          'Изображения можно сохранить в черновике. Для отправки требуется поддержка Vision, которая пока недоступна.',
-          'Images can stay in the draft. Sending them requires Vision support, currently unavailable.',
+          'Для хранения отметьте изображения. Без Vision они блокируют отправку всего сообщения.',
+          'Select images to store them. Without Vision, they block sending the entire message.',
         )}
       </p>
     {/if}
@@ -373,9 +384,21 @@
     <button onclick={close} disabled={saving}>{t('Отмена', 'Cancel')}</button>
     {#if preview}
       <button onclick={clear} disabled={attaching}>{t('Назад', 'Back')}</button>
-      <button class="primary" onclick={stage} disabled={!chosen.length || !!limit || attaching || busy}
-        >{t('Прикрепить', 'Attach')}</button
-      >
+      {#if withImages || imagesOnly}
+        <button onclick={() => stage(chosen)} disabled={!chosen.length || !!limit || attaching || busy}
+          >{t('Сохранить в черновике', 'Save in draft')}</button
+        >
+      {/if}
+      {#if !imagesOnly && (!withImages || textFiles.length)}
+        <button
+          class="primary"
+          onclick={() => stage(textFiles)}
+          disabled={!textFiles.length || !!limits(textFiles) || attaching || busy}
+          >{preview.files.some(isImage)
+            ? t('Прикрепить только текстовые файлы', 'Attach text files only')
+            : t('Прикрепить', 'Attach')}</button
+        >
+      {/if}
     {:else if manual}
       <button
         class="primary"

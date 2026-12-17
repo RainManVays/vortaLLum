@@ -1,7 +1,9 @@
 //! Single-writer chat store and transport-independent local agent.
 #![forbid(unsafe_code)]
 mod agent;
+mod approvals;
 mod attachments;
+mod chat_management;
 mod child_io;
 mod demo;
 mod history;
@@ -11,6 +13,7 @@ mod tools;
 mod web;
 
 pub use agent::Generate;
+pub use approvals::Approval;
 pub use registry::{
     default_tool_names, tool_diagnostics, tool_names, validate_tool_catalog, validate_tool_names,
 };
@@ -147,6 +150,16 @@ fn chat_summary(tx: &Transaction, id: &str) -> Result<Value> {
 
 fn read_chat(tx: &Transaction, id: &str) -> Result<Value> {
     let mut chat = chat_summary(tx, id)?;
+    let flags = tx
+        .query_row(
+            "SELECT pinned,archived FROM chat_flags WHERE chat_id=?1",
+            [id],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    chat["pinned"] = json!(flags.0);
+    chat["archived"] = json!(flags.1);
     chat["attachments"] = attachments::drafts(tx, id)?;
     let mut q = tx.prepare(
         "SELECT m.body,r.id,r.status,
@@ -171,6 +184,7 @@ fn read_chat(tx: &Transaction, id: &str) -> Result<Value> {
         }
         msg["run_id"] = row.get::<_, String>(1)?.into();
         msg["run_status"] = row.get::<_, String>(2)?.into();
+        msg["seq"] = row.get::<_, i64>(5)?.into();
         msg["created_at"] = row.get::<_, i64>(6)?.into();
         if let Some(raw) = row.get::<_, Option<String>>(3)? {
             let usage: Value = serde_json::from_str(&raw)?;
@@ -313,6 +327,8 @@ impl Store {
                 body TEXT NOT NULL
             )",
         )?;
+        approvals::migrate(&tx)?;
+        chat_management::migrate(&tx)?;
         if version < 2 {
             attachments::migrate(&tx)?;
         }
@@ -338,28 +354,8 @@ impl Store {
     }
 
     pub fn list_chats(&self, query: &str) -> Api<Value> {
-        self.tx(|tx| {
-            let query = query.trim().to_lowercase();
-            let expr = format!("\"{}\"*", query.replace('"', "\"\""));
-            let mut rows = tx.prepare(
-                "SELECT id,title,updated_at,draft,settings,
-                CASE WHEN ?1='' THEN 1 ELSE id IN (
-                    SELECT chat_id FROM messages_fts WHERE messages_fts MATCH ?2
-                ) END
-                FROM chats ORDER BY updated_at DESC,rowid DESC",
-            )?;
-            let mut list = vec![];
-            let mut chats = rows.query(params![query, expr])?;
-            while let Some(row) = chats.next()? {
-                if row.get::<_, bool>(5)?
-                    || row.get::<_, String>(1)?.to_lowercase().contains(&query)
-                {
-                    list.push(chat_row(row)?);
-                }
-            }
-            Ok(Value::Array(list))
-        })
-        .map_err(|e| e.to_string())
+        self.tx(|tx| chat_management::list(tx, query))
+            .map_err(|e| e.to_string())
     }
 
     pub fn create_chat(&self, id: &str, title: &str) -> Api<Value> {

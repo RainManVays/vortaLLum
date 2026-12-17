@@ -231,33 +231,30 @@ pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value 
         }
     }
     let vram = budget.map(|n| n.min(total));
-    let ram = vram.map(|used| {
-        total
-            .saturating_sub(used)
-            .saturating_add(if settings["engine"] == "bigmoe" {
-                settings["ram_expert_mib"].as_u64().unwrap_or(0)
-            } else {
-                0
-            })
+    // Full-residency estimate. The expert cache holds a subset of the weights.
+    let ram = vram.map(|used| total.saturating_sub(used));
+    let available = hw["ram_available_mib"].as_u64();
+    let limit = settings["ram_limit_mib"].as_u64();
+    let ram_budget = available.map(|free| {
+        free.saturating_sub(ram_reserve)
+            .min(limit.unwrap_or(u64::MAX))
     });
+    let combined = ram_budget
+        .zip(budget)
+        .map(|(free, gpu)| free.saturating_add(gpu));
+    let deficit = ram
+        .zip(ram_budget)
+        .map(|(required, free)| required.saturating_sub(free));
     if !demo {
-        match (ram, hw["ram_available_mib"].as_u64()) {
-            (Some(needed), Some(available)) if needed.saturating_add(ram_reserve) > available => {
-                warnings.push("ram_low")
-            }
-            (_, None) => warnings.push("ram_telemetry_unavailable"),
-            _ => (),
+        if available.is_none() {
+            warnings.push("ram_telemetry_unavailable");
+        }
+        if deficit.is_some_and(|n| n > 0) || available.is_some_and(|free| free < ram_reserve) {
+            warnings.push("ram_low");
         }
     }
-    let available = hw["ram_available_mib"].as_u64();
-    let combined = available
-        .zip(budget)
-        .map(|(free, gpu)| free.saturating_sub(ram_reserve).saturating_add(gpu));
-    let deficit = ram
-        .zip(available)
-        .map(|(required, free)| required.saturating_add(ram_reserve).saturating_sub(free));
     json!({"ok":errors.is_empty(),"approximate":true,"weights_mib":weights,
-        "budget_mib":combined,"deficit_mib":deficit,
+        "budget_mib":combined,"ram_budget_mib":ram_budget,"deficit_mib":deficit,
         "context_mib":context,"buffers_mib":buffers,"ram_mib":ram,"ram_reserve_mib":ram_reserve,
         "vram_mib":vram,"vram_budget_mib":budget,"reserve_mib":if gpu{settings["reserve_mib"].as_u64()}else{Some(0)},
         "warnings":warnings,"errors":errors})
@@ -302,6 +299,19 @@ mod tests {
     }
 
     #[test]
+    fn server_cap_bounds_estimate_without_double_counting_the_expert_cache() {
+        let settings = json!({"engine":"bigmoe","mode":"cpu","ram_limit_mib":2048,"context":4096,"ram_expert_mib":1024});
+        let data = estimate(2048 << 20, &settings, &json!({"ram_available_mib":8192}));
+        assert_eq!(data["ram_mib"], 3072);
+        assert_eq!(data["ram_budget_mib"], 2048);
+        assert_eq!(data["deficit_mib"], 1024);
+        assert_eq!(
+            estimate(2048 << 20, &settings, &json!({"ram_available_mib":2048}))["budget_mib"],
+            1024
+        );
+    }
+
+    #[test]
     fn hybrid_uses_free_memory_and_both_reserves_once() {
         let settings = json!({"engine":"native","mode":"hybrid","reserve_mib":512,"vram_target_mib":4096,"context":4096});
         let hw = json!({"ram_available_mib":4096,"gpus":[{
@@ -311,6 +321,11 @@ mod tests {
         assert_eq!(exact["budget_mib"], 5632, "{exact}");
         assert_eq!(exact["deficit_mib"], 0);
         assert_eq!(estimate(5120 << 20, &settings, &hw)["deficit_mib"], 512);
+        let mut capped = settings.clone();
+        capped["ram_limit_mib"] = json!(2048);
+        let plan = estimate(4608 << 20, &capped, &hw);
+        assert_eq!(plan["budget_mib"], 4608);
+        assert_eq!(plan["deficit_mib"], 1024);
         let mut shared = hw;
         shared["gpus"][0]["shared"] = true.into();
         assert!(estimate(5120 << 20, &settings, &shared)["budget_mib"].is_null());

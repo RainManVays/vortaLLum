@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { resultKeys } from './resultKeys'
+  const searchKeys = resultKeys('.list button[data-result]')
   import { changePlan } from './changes'
   import { onMount, tick } from 'svelte'
   import { onDrag } from './drag'
@@ -35,6 +37,7 @@
   import HelpMe from './HelpMe.svelte'
   import Logging from './Logging.svelte'
   import About from './About.svelte'
+  import AccessMode from './AccessMode.svelte'
   import ToolManager from './ToolManager.svelte'
   import ProfileSource from './ProfileSource.svelte'
   import PromptLibrary from './PromptLibrary.svelte'
@@ -42,6 +45,7 @@
 
   let {
     t,
+    chatId,
     visible,
     modelsPage,
     draft = $bindable(),
@@ -53,6 +57,9 @@
     catalog,
     onscan,
     status,
+    stateName,
+    trace,
+    onsetup,
     busy,
     deferrable,
     onapply,
@@ -62,6 +69,7 @@
     initial,
   }: {
     t: T
+    chatId: string
     visible: boolean
     modelsPage: boolean
     draft: Settings
@@ -73,6 +81,9 @@
     catalog: Model[]
     onscan: (root: string, models: Model[]) => void
     status: Status
+    trace: boolean
+    stateName: string
+    onsetup: () => void
     busy: boolean
     deferrable: boolean
     onapply: (load: boolean, selection: Settings) => void
@@ -110,6 +121,8 @@
       unsub()
     }
   })
+  let editor = $state<HTMLDetailsElement>()
+  let restartDialog = $state<HTMLDialogElement>()
   let section = $state('chat')
   $effect(() => {
     section = visible ? initial : 'chat'
@@ -123,8 +136,22 @@
       for (const panel of form.querySelectorAll('aside, .model-detail')) panel.scrollTo(0, 0)
     }
   })
+  $effect(() => {
+    if (visible && !modelsPage && section) form.querySelector('.model-detail')?.scrollTo(0, 0)
+  })
   let search = $state('')
-  let selected = $derived(catalog.find((m) => m.id === draft.preset))
+  let byPreset = $derived(new Map(catalog.map((m) => [m.id, m])))
+  let selected = $derived(byPreset.get(draft.preset))
+  function presetName(id: string) {
+    return modelName(byPreset.get(id), id)
+  }
+  let loaded = $derived(status.preset && (status.pid || status.state === 'ready') ? status.preset : '')
+  let globalChanges = $derived(JSON.stringify(savedProfiles.common) !== JSON.stringify(profiles.common))
+  let editedModels = $derived(
+    [...new Set([...Object.keys(profiles.overrides), ...Object.keys(savedProfiles.overrides)])].filter(
+      (id) => JSON.stringify(savedProfiles.overrides[id]) !== JSON.stringify(profiles.overrides[id]),
+    ),
+  )
   let active = $derived(
     status.state === 'ready' &&
       status.preset === draft.preset &&
@@ -149,7 +176,7 @@
     return {
       ...defaults,
       ...profiles.common,
-      ...catalog.find((m) => m.id === preset)?.recommended,
+      ...byPreset.get(preset)?.recommended,
       ...profiles.overrides[preset],
       preset,
       agent,
@@ -202,6 +229,7 @@
     ['about', t('О приложении', 'About'), Info],
   ] as const)
   let hardware = $state<Hardware>()
+  let measured = $state<Date>()
   let checking = $state(false)
   let estimate = $state<Estimate>()
   const planStates = $derived({
@@ -217,7 +245,10 @@
     checking = true
     try {
       const result = await api<Hardware>('hardware')
-      if (!closed && here === visit) hardware = result
+      if (!closed && here === visit) {
+        hardware = result
+        measured = new Date()
+      }
     } catch (e) {
       if (!closed && here === visit) onerror(String(e))
     } finally {
@@ -231,15 +262,16 @@
   })
   let threads = $derived(hardware?.logical_cpus ?? defaults.threads)
   let cards = $derived(hardware?.gpus.filter((g) => g.cuda && !g.shared) ?? [])
-  let gpu = $derived(
-    edit.gpu_id ? cards.find((g) => g.id === edit.gpu_id) : cards.length === 1 ? cards[0] : undefined,
-  )
+  function selectedCard(id: string | null) {
+    return id ? cards.find((g) => g.id === id) : cards.length === 1 ? cards[0] : undefined
+  }
+  let gpu = $derived(selectedCard(edit.gpu_id))
   let vramMax = $derived(gpu?.total_mib ?? 1048576)
   $effect(() => {
     estimate = undefined
     if (!visible) return
     const bytes = selected?.bytes
-    const config = $state.snapshot(edit)
+    const config = $state.snapshot(modelsPage ? draft : edit)
     const hw = hardware
     if (!hw || !bytes || config.engine === 'demo' || (!modelsPage && section !== 'memory')) return
     let stale = false
@@ -263,44 +295,57 @@
     update('threads', n)
     update('threads_auto', automatic)
   }
-  function validate(draft: Settings) {
+  function validate(value: Settings, preset?: string) {
+    const model = preset ? byPreset.get(preset) : undefined
+    const issue = (section: string, field: Field, range: string) => ({
+      preset,
+      section,
+      field,
+      range,
+      scope: preset ? presetName(preset) : t('Общие', 'Global'),
+      label: info(t, field).label,
+    })
     for (const [k, min, max, integer] of sampling) {
-      const n = draft[k]
+      const n = value[k]
       if (n != null && (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))))
-        return info(t, k).label + ' · ' + min + '–' + max
+        return issue('chat', k, min + '–' + max)
     }
-    if (new TextEncoder().encode(draft.system).length > 65536)
-      return t('Промпт превышает 64 КиБ', 'Prompt exceeds 64 KiB')
+    if (new TextEncoder().encode(value.system).length > 65536)
+      return issue('prompts', 'system_prompt', t('до 64 КиБ', 'up to 64 KiB'))
 
     const valid = (n: number | null, lo: number, hi: number) =>
       n != null && Number.isInteger(n) && n >= lo && n <= hi
-    if (!valid(draft.context, 512, 262144)) return t('Контекст', 'Context') + ' · 512–262144'
-    if (!valid(draft.max_tokens, 1, draft.context - 1))
-      return t('Ответ', 'Response') + ' · 1–' + (draft.context - 1)
-    if (!valid(draft.threads, 1, threads)) return 'CPU · 1–' + threads
-    const card = draft.gpu_id
-      ? cards.find((g) => g.id === draft.gpu_id)
-      : cards.length === 1
-        ? cards[0]
-        : undefined
-    const limit = draft.mode === 'hybrid' && draft.engine !== 'demo' ? (card?.total_mib ?? 1048576) : 1048576
-    if (!valid(draft.vram_target_mib, 1, limit)) return 'VRAM · 1–' + limit
-    if (!valid(draft.reserve_mib, 0, draft.vram_target_mib - 1))
-      return t('Резерв', 'Reserve') + ' · 0–' + (draft.vram_target_mib - 1)
+    const limit = Math.min(model?.context_train ?? 262144, 262144)
+    if (!valid(value.context, 512, limit)) return issue('chat', 'context', '512–' + limit)
+    if (!valid(value.max_tokens, 1, value.context - 1))
+      return issue('chat', 'max_tokens', '1–' + (value.context - 1))
+    if (!valid(value.threads, 1, threads)) return issue('memory', 'threads', '1–' + threads)
+    const card = selectedCard(value.gpu_id)
+    const vram = value.mode === 'hybrid' && value.engine !== 'demo' ? (card?.total_mib ?? 1048576) : 1048576
+    if (value.ram_limit_mib != null && !valid(value.ram_limit_mib, 1, 1048576))
+      return issue('memory', 'ram_limit_mib', '1–1048576')
     if (
-      draft.gpu_expert_mib != null &&
-      !valid(draft.gpu_expert_mib, 0, draft.vram_target_mib - draft.reserve_mib)
+      value.engine === 'bigmoe' &&
+      value.ram_limit_mib != null &&
+      value.ram_expert_mib != null &&
+      value.ram_expert_mib >= value.ram_limit_mib
     )
-      return t('Кэш GPU превышает бюджет', 'GPU cache exceeds budget')
-    if (draft.ram_expert_mib != null && !valid(draft.ram_expert_mib, 0, 131072)) return 'RAM · 0–131072'
-    if (draft.gpu_layers != null && !valid(draft.gpu_layers, 0, 1000))
-      return t('Слои GPU', 'GPU layers') + ' · 0–1000'
-    if (!valid(draft.idle_seconds, 0, 86400)) return t('Простой', 'Idle') + ' · 0–86400'
-    if (!Number.isFinite(draft.temperature) || draft.temperature < 0 || draft.temperature > 2)
-      return t('Температура', 'Temperature') + ' · 0–2'
-    if (draft.engine !== 'demo' && !draft.models_root.trim() && draft.models_root !== saved.models_root)
-      return t('Выберите папку моделей', 'Choose a model folder')
-    return ''
+      return issue('memory', 'bigmoe.ram_expert_mib', '0–' + (value.ram_limit_mib - 1))
+    if (!valid(value.vram_target_mib, 1, vram)) return issue('memory', 'vram_target_mib', '1–' + vram)
+    if (!valid(value.reserve_mib, 0, value.vram_target_mib - 1))
+      return issue('memory', 'reserve_mib', '0–' + (value.vram_target_mib - 1))
+    const budget = value.vram_target_mib - value.reserve_mib
+    if (value.gpu_expert_mib != null && !valid(value.gpu_expert_mib, 0, budget))
+      return issue('memory', 'bigmoe.gpu_expert_mib', '0–' + budget)
+    if (value.ram_expert_mib != null && !valid(value.ram_expert_mib, 0, 131072))
+      return issue('memory', 'bigmoe.ram_expert_mib', '0–131072')
+    if (value.gpu_layers != null && !valid(value.gpu_layers, 0, 1000))
+      return issue('memory', 'bigmoe.gpu_layers', '0–1000')
+    if (!valid(value.idle_seconds, 0, 86400)) return issue('memory', 'idle_seconds', '0–86400')
+    if (!Number.isFinite(value.temperature) || value.temperature < 0 || value.temperature > 2)
+      return issue('chat', 'temperature', '0–2')
+    if (value.engine !== 'demo' && !value.models_root.trim() && value.models_root !== saved.models_root)
+      return issue('model', 'root', t('Выберите папку моделей', 'Choose a model folder'))
   }
   const sampling = [
     ['top_p', 0, 1, false],
@@ -312,16 +357,69 @@
   ] as const
   let problems = $derived.by(() => {
     const general = validate(base)
-    if (general) return t('Общие', 'Global') + ' · ' + general
-    for (const m of catalog) {
-      const values = effective(m.id)
-      if (m.context_train && values.context > m.context_train)
-        return modelName(m, m.id) + ' · ' + t('Контекст до ', 'Maximum context ') + m.context_train
-      const problem = validate(values)
-      if (problem) return modelName(m, m.id) + ' · ' + problem
+    if (general) return general
+    // A rescan can hide a preset that still has unsaved changes.
+    const presets = new Set([...catalog.map((m) => m.id), ...Object.keys(profiles.overrides), draft.preset])
+    for (const id of presets) {
+      const problem = validate(effective(id), id)
+      if (problem) return problem
     }
-    return validate(draft)
   })
+  // A mode change can hide a previously edited value. Keep its correction
+  // available without switching engines or changing unrelated profile fields.
+  const inactiveKeys = {
+    vram_target_mib: 'vram_target_mib',
+    reserve_mib: 'reserve_mib',
+    ram_limit_mib: 'ram_limit_mib',
+    threads: 'threads',
+    'bigmoe.gpu_layers': 'gpu_layers',
+    'bigmoe.gpu_expert_mib': 'gpu_expert_mib',
+    'bigmoe.ram_expert_mib': 'ram_expert_mib',
+  } as const
+  let extra = $state<keyof typeof inactiveKeys>()
+  const correctionScope = $derived([section, edit.engine, edit.mode, common, draft.preset].join('/'))
+  $effect(() => {
+    void correctionScope
+    extra = undefined
+  })
+  function errorField(field: Field) {
+    return form
+      .querySelector<HTMLElement>('.model-detail [data-field="' + field + '"]')
+      ?.closest('.field')
+      ?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')
+  }
+  $effect(() => {
+    if (!problems || !visible || (!modelsPage && problems.section !== section)) return
+    if (problems.preset ? common || draft.preset !== problems.preset : !common) return
+    void extra
+    const field = errorField(problems.field)
+    if (!field) return
+    field.setAttribute('aria-invalid', 'true')
+    field.setAttribute('aria-errormessage', 'profile-issue')
+    return () => {
+      field.removeAttribute('aria-invalid')
+      field.removeAttribute('aria-errormessage')
+    }
+  })
+  async function correct() {
+    if (!problems) return
+    const { preset, field, section: target } = problems
+    if (preset) draft = effective(preset)
+    common = !preset
+    if (modelsPage) {
+      search = ''
+      issuesOnly = false
+      if (editor) editor.open = true
+    } else section = target
+    await tick()
+    if (!errorField(field) && Object.hasOwn(inactiveKeys, field)) {
+      extra = field as keyof typeof inactiveKeys
+      await tick()
+    }
+    const control = errorField(field)
+    control?.focus({ preventScroll: true })
+    control?.scrollIntoView({ block: 'center' })
+  }
   let selection = $derived(modelsPage ? draft : effective(saved.preset))
   let plan = $derived(changePlan(t, saved, selection, savedProfiles, profiles, deferrable))
   let blocked = $derived(
@@ -374,6 +472,7 @@
     document.querySelector('.model-detail')?.scrollTo(0, 0)
   }
   async function configureBigMoe() {
+    if (editor) editor.open = true
     update('engine', 'bigmoe')
     await tick()
     const field = document
@@ -383,6 +482,7 @@
     field?.querySelector<HTMLButtonElement>('.segment [aria-pressed=true]')?.focus()
   }
   function focusContext() {
+    if (editor) editor.open = true
     const input = document
       .querySelector<HTMLInputElement>('.model-detail [data-field="context"]')
       ?.closest('.field')
@@ -392,11 +492,19 @@
     input?.select()
   }
   let localized = $derived(t('МиБ', 'MiB'))
-  let filtered = $derived(
-    catalog.filter((m) =>
-      (m.name + ' ' + m.id + ' ' + m.path).toLowerCase().includes(search.trim().toLowerCase()),
-    ),
-  )
+  let order = $state('default')
+  let issuesOnly = $state(false)
+  let filtered = $derived.by(() => {
+    const term = search.trim().toLowerCase()
+    const matches = catalog.filter(
+      (m) =>
+        (!issuesOnly || !m.available || m.problem) &&
+        (modelName(m, m.id) + ' ' + m.name + ' ' + m.id + ' ' + m.path).toLowerCase().includes(term),
+    )
+    if (order === 'small') matches.sort((a, b) => a.bytes - b.bytes)
+    if (order === 'large') matches.sort((a, b) => b.bytes - a.bytes)
+    return matches
+  })
 </script>
 
 {#snippet choices(options: [string, string][], value: string, set: (key: any) => void)}
@@ -438,9 +546,15 @@
     ><RotateCw />{t('Обновить оборудование', 'Refresh hardware')}</button
   >
   <HardwareInfo {t} hw={hardware} />
-  {#each [[t('Состояние', 'State'), status.state], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM', memory(status.ram_mib, t)], ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)]] as pair}
+  {#each [[t('Состояние', 'State'), stateName], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM · RSS', memory(status.ram_mib, t)], ...(status.ram_limit_mib ? [[t('RAM группы сервера', 'Server group RAM'), memory(status.ram_charged_mib, t) + ' / ' + memory(status.ram_limit_mib, t)]] : []), ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)]] as pair}
     <div class="metric"><span class="sub">{pair[0]}</span><span class="mono">{pair[1] ?? '—'}</span></div>
   {/each}
+  <details class="sub">
+    <summary>{t('Код состояния', 'State code')}</summary><code>{status.state}</code>
+  </details>
+  <button type="button" class="plain" onclick={() => (section = 'about')}
+    >{t('Диагностический отчёт в разделе «О приложении»', 'Diagnostic report in About')}</button
+  >
   {#if status.engine === 'bigmoe'}
     <div class="metric">
       <span class="sub">{t('Подгрузка экспертов', 'Expert streaming')}</span>
@@ -483,6 +597,11 @@
 
 {#snippet scope()}
   <div class="scope panel">
+    <strong
+      >{common
+        ? t('Для всех моделей', 'All models')
+        : t('Профиль', 'Profile') + ' · ' + presetName(draft.preset)}</strong
+    >
     <div class="row scope-controls" role="group" aria-label={t('Профиль', 'Profile')}>
       {@render choices(
         [
@@ -503,6 +622,7 @@
             if (model) select(model)
           }}
         >
+          {#if !selected}<option value={draft.preset}>{presetName(draft.preset)}</option>{/if}
           {#each catalog as m}<option value={m.id} disabled={!m.available}>{modelName(m, m.id)}</option
             >{/each}
         </select>
@@ -695,6 +815,28 @@
   {/each}
 {/snippet}
 {#snippet engineFields()}
+  {#if extra}
+    {@const key = inactiveKeys[extra]}
+    <Row
+      {t}
+      field={extra}
+      value={edit[key]}
+      description
+      details={t('Сохранённое значение для другого режима.', 'Stored value for another mode.')}
+    >
+      <input
+        type="number"
+        value={edit[key] ?? ''}
+        oninput={(event) => {
+          const input = event.currentTarget
+          if (key === 'threads') updateThreads(input.valueAsNumber)
+          else if (key === 'vram_target_mib' || key === 'reserve_mib') update(key, input.valueAsNumber)
+          else update(key, input.value === '' ? null : input.valueAsNumber)
+        }}
+      />
+      {@render source(key, extra)}
+    </Row>
+  {/if}
   <Row {t} field="engine" value={engineName(edit.engine, t)}>
     {@render choices(
       ['native', 'bigmoe', 'demo'].map((id) => [id, engineName(id, t)]),
@@ -742,6 +884,40 @@
         </select>
         {@render source('gpu_id', 'gpu_id')}
       </Row>
+    {/if}
+    <Row {t} field="ram_limit_mib" value={edit.ram_limit_mib ?? t('Без лимита', 'Unlimited')} description>
+      <input
+        type="number"
+        min="1"
+        max="1048576"
+        placeholder={t('Без лимита', 'Unlimited')}
+        value={edit.ram_limit_mib ?? ''}
+        oninput={(e) =>
+          update('ram_limit_mib', e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)}
+      />
+      {localized}
+      <div class="quick">
+        {#each [4, 8, 16, 24, 32, 48, 64] as gib}
+          {#if !hardware?.ram_total_mib || gib * 1024 <= hardware.ram_total_mib}
+            <button
+              type="button"
+              class="plain"
+              class:current={edit.ram_limit_mib === gib * 1024}
+              onclick={() => update('ram_limit_mib', gib * 1024)}>{gib}</button
+            >
+          {/if}
+        {/each}
+        <span class="sub">{t('ГиБ', 'GiB')}</span>
+      </div>
+      {@render source('ram_limit_mib', 'ram_limit_mib')}
+    </Row>
+    {#if edit.ram_limit_mib != null}
+      <p class="note sub">
+        {t(
+          'Swap сервера отключён. Для чтения экспертов с SSD выберите BigMoeOnEdge и режим «Авто» или «Поток экспертов». Слишком низкий лимит может остановить сервер.',
+          'Server swap is disabled. To stream experts from SSD, use BigMoeOnEdge with Auto or Stream experts. Too low a limit can stop the server.',
+        )}
+      </p>
     {/if}
     {#if edit.mode === 'hybrid'}
       <Row
@@ -815,38 +991,7 @@
       <Help {t} field="threads_auto" current={String(threads)} />
       {@render source('threads', 'threads')}
     </Row>
-    <HardwareInfo {t} {estimate} />
-    {#if modelsPage && !common && selected?.available && estimate && (estimate.warnings.includes('ram_low') || estimate.budget_mib == null)}
-      <div class="memory-options">
-        {#if estimate.warnings.includes('ram_low')}
-          <span class="sub">
-            {selected.experts
-              ? t(
-                  'Для MoE проверьте поддержку потока экспертов в BigMoeOnEdge.',
-                  'For MoE, check expert streaming support in BigMoeOnEdge.',
-                )
-              : t(
-                  'Перед загрузкой проверьте совместимость модели с BigMoeOnEdge.',
-                  'Check model compatibility with BigMoeOnEdge before loading.',
-                )}
-          </span>
-          {#if edit.engine !== 'bigmoe'}
-            <button type="button" onclick={configureBigMoe}
-              >{t('Настроить BigMoeOnEdge', 'Configure BigMoeOnEdge')}</button
-            >
-          {/if}
-          <button type="button" onclick={focusContext}>{t('Уменьшить контекст', 'Reduce context')}</button>
-          <button
-            type="button"
-            onclick={() => document.querySelector<HTMLInputElement>('.find input')?.focus()}
-            >{t('Выбрать другую модель', 'Choose another model')}</button
-          >
-        {/if}
-        <button type="button" disabled={checking} onclick={inspect}
-          >{t('Повторить замер', 'Measure again')}</button
-        >
-      </div>
-    {/if}
+    {#if !modelsPage}<HardwareInfo {t} {estimate} />{/if}
     {#if edit.engine === 'bigmoe'}
       {#if edit.mode === 'auto'}
         <p class="note sub">
@@ -911,14 +1056,15 @@
 {/snippet}
 <form
   id="profile-form"
+  novalidate
   bind:this={form}
   hidden={!visible}
   inert={!visible}
   onsubmit={(e) => {
     e.preventDefault()
     if (!visible) return
-    if (!blocked) onapply(false, selection)
-    else if (problems) document.querySelector<HTMLElement>('.profile .error')?.focus()
+    if (problems) void correct()
+    else if (!blocked && (changed || modelsPage) && form.reportValidity()) onapply(false, selection)
   }}
 >
   <div class="profile" class:models={modelsPage}>
@@ -930,6 +1076,8 @@
               placeholder={t('Поиск модели', 'Search models')}
               type="search"
               bind:value={search}
+              aria-label={t('Поиск модели', 'Search models')}
+              onkeydown={searchKeys}
             /></label
           >
           <button
@@ -941,18 +1089,42 @@
             onclick={scan}><RotateCw class={scanning ? 'spin' : ''} /></button
           >
         </div>
+        <details class="filters sub">
+          <summary
+            >{t('Сортировка и фильтр', 'Sort and filter')}{issuesOnly || order !== 'default'
+              ? ' ✓'
+              : ''}</summary
+          >
+          <select aria-label={t('Сортировка моделей', 'Model order')} bind:value={order}>
+            <option value="default">{t('Как в каталоге', 'Catalog order')}</option>
+            <option value="small">{t('Сначала маленькие', 'Smallest first')}</option>
+            <option value="large">{t('Сначала большие', 'Largest first')}</option>
+          </select>
+          <label class="row"
+            ><input type="checkbox" bind:checked={issuesOnly} />{t(
+              'Только с ошибками',
+              'With issues only',
+            )}</label
+          >
+        </details>
         <div class="list">
           <div class="eyebrow">{t('Пресеты', 'Presets')} · {filtered.length}</div>
           {#each filtered as model}
             <button
               type="button"
               title={model.path}
+              data-result
+              onkeydown={searchKeys}
+              aria-current={draft.preset === model.id ? 'true' : undefined}
               class:chosen={draft.preset === model.id}
               onclick={() => select(model)}
             >
               {#if model.available}<Box />{:else}<TriangleAlert />{/if}
               <span class="grow">
                 <strong>{modelName(model, model.id)}</strong>
+                {#if saved.preset === model.id}<small>{t('В этом чате', 'In this chat')}</small>{/if}
+                {#if status.state === 'ready' && loaded === model.id}<small>{t('Загружена', 'Loaded')}</small
+                  >{/if}
                 <span class="sub"
                   >{memory(model.bytes / 1048576, t)} · {t('Контекст', 'Context')}
                   {effective(model.id).context || '—'}</span
@@ -963,19 +1135,34 @@
               </span>
             </button>
           {:else}
-            <p class="sub">
-              {t(
-                'Модели не найдены. Проверьте папку в настройках.',
-                'No models found. Check the folder in Settings.',
-              )}
-            </p>
+            {#if catalog.length}
+              <p role="status">{t('Совпадений нет', 'No matches')}</p>
+              <button
+                type="button"
+                onclick={() => {
+                  search = ''
+                  issuesOnly = false
+                  form.querySelector<HTMLInputElement>('.find input')?.focus()
+                }}>{t('Очистить поиск', 'Clear search')}</button
+              >
+            {:else}
+              <p class="sub">
+                {t(
+                  'Модели не найдены. Проверьте папку в настройках.',
+                  'No models found. Check the folder in Settings.',
+                )}
+              </p>
+            {/if}
           {/each}
         </div>
       {:else}
         <h2>{t('Настройки', 'Settings')}</h2>
         {#each tabs as [key, label, Icon]}
-          <button type="button" class:chosen={section === key} onclick={() => (section = key)}
-            ><Icon />{label}</button
+          <button
+            type="button"
+            aria-current={section === key ? 'page' : undefined}
+            class:chosen={section === key}
+            onclick={() => (section = key)}><Icon />{label}</button
           >
         {/each}
       {/if}
@@ -991,31 +1178,131 @@
               {selected.projector ? ' · mmproj' : ''}
               {selected.experts ? ' · ' + selected.experts + ' ' + t('экспертов', 'experts') : ''}
             </div>
-            <div class="row path sub">
-              <code class="grow">{selected.path}</code>
-              <button
-                type="button"
-                class="icon"
-                title={t('Скопировать путь', 'Copy path')}
-                aria-label={t('Скопировать путь', 'Copy path')}
-                onclick={() => copy(selected?.path ?? '')}><Copy /></button
-              >
-            </div>
+            <details class="file-path sub">
+              <summary>{t('Путь к файлу', 'File path')}</summary>
+              <div class="row path sub">
+                <code class="grow">{selected.path}</code>
+                <button
+                  type="button"
+                  class="icon"
+                  title={t('Скопировать путь', 'Copy path')}
+                  aria-label={t('Скопировать путь', 'Copy path')}
+                  onclick={() => copy(selected?.path ?? '')}><Copy /></button
+                >
+              </div>
+            </details>
             {#if selected.problem}<p class="error">{selected.problem}</p>{/if}
           {:else}
             <p class="sub">{t('Выберите доступный пресет', 'Select an available preset')}</p>
           {/if}
-          {@render scope()}
-          {@render engineFields()}
-          {@render contextFields()}
-          {@render samplingFields()}
-          {@render prompts()}
-          {@render tools()}
+          <div class="model-summary">
+            <strong
+              >{engineName(draft.engine, t)} · {modeName(draft.mode, t)} · {t('Контекст', 'Context')}
+              {draft.context || '—'}</strong
+            >
+            {#if draft.engine !== 'demo'}
+              <div class="sub">
+                {t('Свободно', 'Available')} · RAM {memory(hardware?.ram_available_mib, t)} · VRAM {memory(
+                  selectedCard(draft.gpu_id)?.free_mib,
+                  t,
+                )}
+                {#if measured && hardware}
+                  · {t('Замер системы', 'System reading')} {measured.toLocaleTimeString(t('ru', 'en'))}{/if}
+              </div>
+              <HardwareInfo {t} {estimate} />
+              {#if modelsPage && !common && selected?.available && estimate && (estimate.warnings.includes('ram_low') || estimate.budget_mib == null)}
+                <div class="memory-options">
+                  {#if estimate.warnings.includes('ram_low')}
+                    <span class="sub">
+                      {selected.experts
+                        ? t(
+                            'Для MoE проверьте поддержку потока экспертов в BigMoeOnEdge.',
+                            'For MoE, check expert streaming support in BigMoeOnEdge.',
+                          )
+                        : t(
+                            'Перед загрузкой проверьте совместимость модели с BigMoeOnEdge.',
+                            'Check model compatibility with BigMoeOnEdge before loading.',
+                          )}
+                    </span>
+                    {#if edit.engine !== 'bigmoe'}
+                      <button type="button" onclick={configureBigMoe}
+                        >{t('Настроить BigMoeOnEdge', 'Configure BigMoeOnEdge')}</button
+                      >
+                    {/if}
+                    <button type="button" onclick={focusContext}
+                      >{t('Уменьшить контекст', 'Reduce context')}</button
+                    >
+                    <button
+                      type="button"
+                      onclick={() => document.querySelector<HTMLInputElement>('.find input')?.focus()}
+                      >{t('Выбрать другую модель', 'Choose another model')}</button
+                    >
+                  {/if}
+                  <button type="button" disabled={checking} onclick={inspect}
+                    >{t('Повторить замер', 'Measure again')}</button
+                  >
+                </div>
+              {/if}
+            {/if}
+          </div>
+          <details class="editor" bind:this={editor}>
+            <summary>{t('Изменить профиль модели', 'Edit model profile')}</summary>
+            {@render scope()}
+            {@render engineFields()}
+            {@render contextFields()}
+            {@render samplingFields()}
+            {@render prompts()}
+            {@render tools()}
+          </details>
         {:else}
           <h1>{tabs.find((tab) => tab[0] === section)?.[1]}</h1>
-          {#if visible}<HelpMe {t} {status} {busy} {section} {draft} />{/if}
-          {#if ['chat', 'memory', 'prompts', 'agent'].includes(section)}{@render scope()}{/if}
+          {#if visible}<HelpMe
+              {t}
+              {status}
+              {busy}
+              {section}
+              {draft}
+              {trace}
+              onlogs={() => (section = 'logging')}
+            />{/if}
+          {#if ['chat', 'memory', 'prompts'].includes(section)}{@render scope()}{/if}
           {#if section === 'memory'}
+            <button
+              type="button"
+              disabled={busy || changed || status.state === 'loading'}
+              onclick={() => restartDialog?.showModal()}
+            >
+              <RotateCw />{t('Повторить настройку сервера', 'Repeat server setup')}
+            </button>
+            {#if busy || changed || status.state === 'loading'}
+              <p class="sub">
+                {t(
+                  'Сначала завершите текущую задачу и сохраните изменения.',
+                  'Finish the current task and save pending changes first.',
+                )}
+              </p>
+            {/if}
+            <dialog bind:this={restartDialog} aria-labelledby="setup-confirm">
+              <h2 id="setup-confirm">{t('Открыть мастер настройки?', 'Open the setup wizard?')}</h2>
+              <p>
+                {t(
+                  'Для возврата в чат понадобится пройти все шаги. Загруженная модель выгрузится. Подготовьте сервер и папку с моделью GGUF. Мастер запускает выбранный файл при проверке.',
+                  'Complete every step before returning to chat. This unloads the current model. Have a server and GGUF folder ready. The wizard runs the selected file during verification.',
+                )}
+              </p>
+              <div class="row">
+                <button type="button" onclick={() => restartDialog?.close()}>{t('Отмена', 'Cancel')}</button>
+                <button
+                  type="button"
+                  class="primary"
+                  disabled={busy || changed || status.state === 'loading'}
+                  onclick={() => {
+                    restartDialog?.close()
+                    onsetup()
+                  }}>{t('Открыть мастер', 'Open wizard')}</button
+                >
+              </div>
+            </dialog>
             {@render engineFields()}
             <Row {t} field="idle_seconds" value={draft.idle_seconds}>
               <input
@@ -1042,6 +1329,7 @@
               {t('Доступные пресеты', 'Available presets')} · {catalog.filter((m) => m.available).length} / {catalog.length}
             </p>
           {:else if section === 'agent'}
+            <h3>{t('Этот диалог', 'This chat')}</h3>
             <div class="row" role="group" aria-label={info(t, 'agent.enabled').label} data-help-trigger>
               <label class="agent-check row">
                 <input type="checkbox" bind:checked={draft.agent} />
@@ -1051,15 +1339,20 @@
             </div>
             {@render pathField('workspace')}
             <Row {t} field="agent.policy" value={draft.policy} wide description>
-              {@render choices(
-                [
-                  ['ask_each', t('Спрашивать каждый раз', 'Ask every time')],
-                  ['read', t('Чтение в папке', 'Read in folder')],
-                ],
-                draft.policy,
-                (v) => (draft.policy = v),
-              )}
+              <AccessMode
+                {t}
+                {chatId}
+                {busy}
+                workspace={saved.workspace}
+                workspaceChanged={draft.workspace !== saved.workspace}
+                draft
+                policy={draft.policy}
+                disabled={false}
+                change={(policy) => (draft.policy = policy)}
+              />
             </Row>
+            <h3>{t('Профиль инструментов', 'Tool profile')}</h3>
+            {@render scope()}
             {@render tools()}
           {:else if section === 'skills'}
             <Skills {t} bind:profiles />
@@ -1091,12 +1384,32 @@
           {:else if section === 'about'}
             <About {t} />
           {:else}
+            <About {t} reportOnly />
             {@render metrics()}
           {/if}
         {/if}
       </div>
       <footer>
-        {#if problems}<span class="grow sub error" role="alert" tabindex="-1">{problems}</span>
+        {#if modelsPage}
+          <div class="target sub">
+            {t('В этом чате', 'In this chat')} · <strong>{presetName(saved.preset)}</strong>
+            · {t('Просмотр', 'Preview')} · <strong>{presetName(draft.preset)}</strong>
+          </div>
+        {/if}
+        {#if globalChanges || editedModels.length}
+          <div class="target sub">
+            {t('Сохранятся', 'Will save')} · {[
+              ...(globalChanges ? [t('Общие настройки', 'Global settings')] : []),
+              ...editedModels.map(presetName),
+            ].join(', ')}
+          </div>
+        {/if}
+        {#if problems}
+          <div class="grow sub error" role="alert">
+            <button type="button" id="profile-issue" onclick={correct}>
+              {t('Исправить', 'Fix')} · {problems.scope} · {problems.label} · {problems.range}
+            </button>
+          </div>
         {:else if plan.length > 1}
           <details class="grow sub plan">
             <summary>{effectText} · +{plan.length - 1}</summary>
@@ -1107,24 +1420,31 @@
         {#if modelsPage}
           {#if status.pid || status.state === 'ready'}
             <button type="button" onclick={onunload} disabled={busy}
-              ><Unplug />{t('Выгрузить', 'Unload')}</button
+              ><Unplug />{t('Выгрузить', 'Unload')} {presetName(loaded)}</button
             >
           {/if}
           {#if !active && draft.engine !== 'demo'}
             <button
               type="button"
               disabled={busy || !selected?.available || !!problems}
-              onclick={() => onapply(true, draft)}><Play />{t('Загрузить', 'Load')}</button
+              onclick={() => form.reportValidity() && onapply(true, draft)}
+              ><Play />{t('Выбрать и загрузить', 'Choose and load')}</button
             >
           {/if}
         {/if}
-        <button type="submit" class="primary" disabled={blocked}>
-          <Check />{deferrable
-            ? t('Применить после ответа', 'Apply after reply')
-            : modelsPage
-              ? t('Выбрать для чата', 'Use for chat')
-              : t('Сохранить', 'Save')}
-        </button>
+        {#if !modelsPage && !changed}
+          <button type="button" class="primary" onclick={oncancel}
+            >{t('Вернуться в чат', 'Back to chat')}</button
+          >
+        {:else}
+          <button type="submit" class="primary" disabled={blocked}>
+            <Check />{deferrable
+              ? t('Применить после ответа', 'Apply after reply')
+              : modelsPage
+                ? t('Выбрать для чата', 'Use for chat')
+                : t('Сохранить', 'Save')}
+          </button>
+        {/if}
       </footer>
     </div>
   </div>
@@ -1144,6 +1464,17 @@
     white-space: normal;
     font-size: 0.9286rem;
   }
+  .filters,
+  .file-path {
+    margin: 4px 6px 12px;
+  }
+  .filters select {
+    width: 100%;
+    margin-top: 6px;
+  }
+  .filters input {
+    min-height: 0;
+  }
   .scope {
     padding: 10px 12px;
     background: var(--surface-1);
@@ -1154,6 +1485,7 @@
     font-size: 0.8571rem;
   }
   .scope-controls {
+    margin-top: 6px;
     flex-wrap: wrap;
   }
   .scope select {
@@ -1248,6 +1580,10 @@
     color: var(--accent-text);
     border-color: transparent;
   }
+  .list small {
+    display: inline-block;
+    margin-right: 8px;
+  }
   .list {
     overflow: auto;
   }
@@ -1268,7 +1604,13 @@
     display: flex;
     flex-direction: column;
   }
+  .editor > summary {
+    font-weight: 600;
+    color: var(--accent-text);
+    margin-block: 14px;
+  }
   .model-detail {
+    min-height: 0;
     overflow: auto;
     flex: 1;
     padding: 26px clamp(18px, 4vw, 48px);
@@ -1343,7 +1685,26 @@
   .plan summary {
     color: var(--accent-text);
   }
+  footer .target {
+    flex: 100%;
+    overflow-wrap: anywhere;
+    max-height: 3em;
+    overflow: auto;
+  }
+  footer button {
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  footer .error button {
+    background: transparent;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    text-decoration: underline;
+  }
   footer {
+    max-height: 48%;
+    overflow: auto;
     border-top: 1px solid var(--border-1);
     padding: 13px 18px;
     display: flex;
@@ -1460,6 +1821,9 @@
     .models aside {
       flex-direction: column;
       align-items: stretch;
+    }
+    .filters {
+      margin-block: 0;
     }
     .list {
       display: flex;

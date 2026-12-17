@@ -1,7 +1,7 @@
 <script lang="ts">
   import { CheckCircle2, FilePenLine, FileText, ShieldCheck, XCircle, LoaderCircle } from 'lucide-svelte'
   import type { T } from './help'
-  import { fileResultLabel, visible, statusLabel } from './toolInfo.svelte'
+  import { fileResultLabel, visible, statusLabel, purpose } from './toolInfo.svelte'
 
   let {
     t,
@@ -11,6 +11,7 @@
     status,
     result,
     decide,
+    demo = false,
     workspace,
     runner,
     code,
@@ -22,11 +23,12 @@
     diff?: string
     status: string
     result?: string
+    demo?: boolean
     workspace?: string | null
     runner?: string
     code?: string
     decision?: string
-    decide?: (allow: boolean) => void
+    decide?: (allow: boolean, always?: boolean) => void
   } = $props()
   const pending = $derived(status === 'pending' && !!decide)
   const busy = $derived(status === 'executing')
@@ -42,7 +44,27 @@
   )
   const autoOpen = $derived(pending || todos.length > 0 || name === 'ask_user_question')
   let expanded = $state(false)
-  let lines = $derived(diff?.split('\n') ?? [])
+  const target = $derived(name === 'apply_changes' ? args?.changes?.[0]?.path : args?.path)
+  const preview = $derived(!!diff && args?.dry_run === true)
+  const creating = $derived(diff?.startsWith('--- /dev/null\n'))
+  const action = $derived(preview
+    ? t('Предпросмотр', 'Preview')
+    : diff
+      ? creating ? t('Создать', 'Create') : t('Изменить', 'Edit')
+      : purpose(t, name))
+  const lines = $derived(visible(diff).split('\n'))
+  const changes = $derived(lines.slice(diff?.startsWith('--- ') ? 2 : 0))
+  const permanent = $derived.by(() => {
+    if (name === 'run_bash') return t('Разрешить все команды Bash в этом чате', 'Allow all Bash commands in this chat')
+    if (command) return t('Разрешить этот код с тем же интерпретатором в чате', 'Allow this code and interpreter in this chat')
+    if (web) return t('Разрешить этот запрос с теми же параметрами в чате', 'Allow this exact request in this chat')
+    if (preview) return t('Разрешить предпросмотр этого файла в чате', 'Allow previews of this file in this chat')
+    if (diff) return t('Разрешить все правки этого файла в чате', 'Allow all edits to this file in this chat')
+    if (demo && !workspace) return t('Разрешить чтение учебной папки в чате', 'Allow reading the practice folder in this chat')
+    if (name === 'read_file' || name === 'read_multiple_files')
+      return t('Разрешить чтение всей папки в чате', 'Allow reading the entire folder in this chat')
+    return t('Разрешить по всей папке в этом чате', 'Allow throughout the folder in this chat')
+  })
   const label = $derived(fileResultLabel(t, name, status, result) ?? statusLabel(t, status))
 </script>
 
@@ -51,7 +73,7 @@
     <summary>
       <span class="row">
         {#if diff}<FilePenLine />{:else}<FileText />{/if}
-        <strong>{name}</strong><span class="mono grow">{visible(args?.path)}</span>
+        <strong>{pending ? action : name}</strong><span dir="ltr" class="mono grow">{visible(target)}</span>
         <span class="row sub" class:good={ok || pending} class:failed={status === 'error'}>
           {#if pending}<ShieldCheck />{:else if busy}<LoaderCircle class="spin" />{:else if ok}<CheckCircle2
             />{:else}<XCircle />{/if}
@@ -60,12 +82,41 @@
       </span>
     </summary>
     {#if expanded || autoOpen}
+      {#if pending && !command && !web}
+        <p class="target">
+          {#if demo && !workspace}
+            <strong>{t('Учебный файл', 'Practice file')}</strong>
+          {:else if workspace}
+            <strong class:failed={diff && !preview}>{diff && !preview
+              ? t('Изменения на диске', 'Changes on disk') : t('Рабочая папка', 'Project folder')}</strong>
+            <code dir="ltr">{visible(workspace)}</code>
+          {/if}
+          {#if diff}
+            {t('Строки', 'Lines')} +{changes.filter((line) => line.startsWith('+')).length}
+            −{changes.filter((line) => line.startsWith('-')).length}
+            {#if preview} · {t('без записи', 'no writes')}{/if}
+          {:else}
+            {t('Модель получит результат чтения.', 'The model receives the read result.')}
+          {/if}
+        </p>
+      {/if}
       {#if decision === 'allow_once'}<p class="sub">{t('Разрешено один раз', 'Allowed once')}</p>
+      {:else if decision === 'allow_always'}<p class="sub">
+          {t('Разрешение сохранено в этом чате', 'Permission saved in this chat')}
+        </p>
+      {:else if decision === 'saved'}<p class="sub">
+          {t('По сохранённому разрешению', 'Allowed by saved permission')}
+        </p>
+      {:else if decision === 'approve' || decision === 'full'}<p class="sub">
+          {t('Разрешено автоматически', 'Automatically allowed')} · {decision === 'full'
+            ? 'Full access'
+            : 'Approve'}
+        </p>
       {:else if decision === 'read'}<p class="sub">
           {t('Чтение разрешено в этом чате', 'Reading allowed in this chat')}
         </p>{/if}
       {#if diff}
-        <pre class="diff">{#each lines as line}<span
+        <pre class="diff" dir="ltr">{#each lines as line}<span
               class:plus={line.startsWith('+')}
               class:minus={line.startsWith('-')}>{line || ' '}</span
             >{/each}</pre>
@@ -116,16 +167,24 @@
           </p>
         {/each}
       {:else if name === 'ask_user_question' && args?.question}<p>{visible(args.question)}</p>
+      {:else if diff}
+        <details class="parameters">
+          <summary>{t('Параметры', 'Parameters')} · {name}</summary>
+          <pre dir="ltr">{visible(JSON.stringify(args, null, 2))}</pre>
+        </details>
       {:else}<pre>{visible(JSON.stringify(args, null, 2))}</pre>{/if}
       {#if result && !todos.length}<pre>{result}</pre>{/if}
     {/if}
   </details>
   {#if pending && decide}
     <footer>
-      <button onclick={() => decide?.(false)}>{t('Отклонить', 'Deny')}</button>
-      <button class="primary" disabled={missingCode} onclick={() => decide?.(true)}
-        ><ShieldCheck />{t('Разрешить один раз', 'Allow once')}</button
-      >
+      <button type="button" onclick={() => decide?.(false)}>{t('Отклонить', 'Deny')}</button>
+      <button type="button" class="save-grant" disabled={missingCode} onclick={() => decide?.(true, true)}>
+        {permanent} · {name}
+      </button>
+      <button type="button" class="primary" disabled={missingCode} onclick={() => decide?.(true)}>
+        <ShieldCheck />{diff && !preview ? t('Применить правку один раз', 'Apply edit once') : t('Разрешить один раз', 'Allow once')}
+      </button>
     </footer>
   {/if}
 </div>
@@ -148,6 +207,12 @@
     width: calc(100% - 24px);
     vertical-align: middle;
     flex-wrap: wrap;
+  }
+  .target code, .mono {
+    white-space: pre-wrap;
+  }
+  .parameters summary {
+    color: var(--text-3);
   }
   .mono {
     overflow-wrap: anywhere;
@@ -189,13 +254,21 @@
     padding-inline: 12px;
   }
   footer {
-    display: flex;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) minmax(0, max-content);
     gap: 8px;
-    justify-content: flex-end;
-    align-items: center;
+    align-items: stretch;
     padding: 10px 12px;
     border-top: 1px solid var(--border-1);
-    flex-wrap: wrap;
+  }
+  .save-grant {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 700px) {
+    footer {
+      grid-template-columns: 1fr;
+    }
   }
   @media (max-height: 630px) {
     .pending {

@@ -19,6 +19,25 @@ struct Config {
     files: usize,
 }
 
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(u128::MAX)
+}
+
+fn trace_active_at(config: &Value, now: u128) -> bool {
+    config["level"] == "trace"
+        && (config["trace_until"].is_null()
+            || config["trace_until"]
+                .as_u64()
+                .is_some_and(|until| now < u128::from(until)))
+}
+
+pub(super) fn trace_active(config: &Value) -> bool {
+    trace_active_at(config, now_ms())
+}
+
 fn parse(config: &Value) -> Result<Option<Config>, String> {
     if config.is_null() {
         return Ok(None);
@@ -35,6 +54,14 @@ fn parse(config: &Value) -> Result<Option<Config>, String> {
         .as_u64()
         .filter(|n| (1..=MAX_FILES as u64).contains(n))
         .ok_or("invalid_config: logging.files")?;
+    if level == 5 && !config["trace_until"].is_null() {
+        config["trace_until"]
+            .as_u64()
+            .ok_or("invalid_config: logging.trace_until")?;
+        if !trace_active(config) {
+            return Ok(None);
+        }
+    }
     Ok((level > 0).then_some(Config {
         level,
         bytes: size as usize * 1024 * 1024,
@@ -234,6 +261,8 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
             | "unsupported_capability"
             | "context_full"
             | "server_killed_possible_oom"
+            | "ram_limit_possible_oom"
+            | "ram_limit_unavailable"
             | "missing_part"
             | "unauthorized"
             | "engine_error"
@@ -269,6 +298,10 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
                     | "hybrid"
                     | "auto"
                     | "allow_once"
+                    | "allow_always"
+                    | "saved"
+                    | "approve"
+                    | "full"
                     | "deny"
                     | "read"
             )
@@ -279,6 +312,8 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
     for key in [
         "duration_ms",
         "ram_mib",
+        "ram_limit_mib",
+        "ram_charged_mib",
         "vram_mib",
         "peak_vram_mib",
         "prompt_tokens",
@@ -435,6 +470,17 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn temporary_trace_expires_even_inside_an_open_turn() {
+        let mut config = cfg("trace", 1);
+        config["trace_until"] = json!(1000);
+        assert!(trace_active_at(&config, 999));
+        assert!(!trace_active_at(&config, 1000));
+        let dir = tempfile::tempdir().unwrap();
+        event(dir.path(), &config, "request", &json!({"text":"test"})).unwrap();
+        assert!(!dir.path().join("logs").exists());
     }
 
     #[test]

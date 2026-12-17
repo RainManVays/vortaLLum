@@ -14,6 +14,7 @@
     checked: number
     complete: boolean
     server: string | null
+    found?: { server: string | null; folder: string | null }
     paths: Record<string, Record<Mode, string>>
     probe: (Record<Mode, boolean> & { version: string; gpu_ids: string[] }) | null
     hw: Hardware | null
@@ -338,6 +339,50 @@
                   'Check the available processors and memory to choose a launch mode.',
                 )}
               </p>
+              <section class="panel prerequisites">
+                <strong>{t('Подготовьте файлы для запуска', 'Prepare files for setup')}</strong>
+                <ul>
+                  <li>
+                    {t(
+                      'Исполняемый файл llama-server или bmoe-server',
+                      'A llama-server or bmoe-server executable',
+                    )}<br />
+                    <span class="sub"
+                      >{probe
+                        ? t('Проверен', 'Verified')
+                        : draft.found?.server === (draft.server ?? suggested)
+                          ? t('Файл найден', 'File found')
+                          : t('Проверьте путь', 'Check path')} ·
+                      <code>{(draft.server ?? suggested) || '—'}</code></span
+                    >
+                  </li>
+                  <li>
+                    {t('Папка с моделью GGUF', 'A folder containing a GGUF model')}<br />
+                    <span class="sub"
+                      >{draft.found?.folder === s.models_root
+                        ? t('Папка найдена', 'Folder found')
+                        : t('Проверьте путь', 'Check path')} ·
+                      <code>{s.models_root || '—'}</code>{#if available.length}
+                        · {t('Доступно моделей', 'Available models')} · {available.length}{/if}</span
+                    >
+                  </li>
+                </ul>
+                <details>
+                  <summary>{t('Где искать файлы', 'Where to find the files')}</summary>
+                  <p>
+                    {t(
+                      'Клиент поставляется отдельно. В файловом менеджере откройте папку установленного движка и найдите файл сервера по имени. Проверьте право на запуск в свойствах файла. В папке моделей найдите .gguf и все части разделённой модели.',
+                      'The client ships separately. In the file manager, search the installed engine folder for the server by name. Check execute permission in file properties. Locate the .gguf file and all parts of a split model in your models folder.',
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      'Подтвердите пути на следующих шагах. Проверка сервера запустит выбранный файл.',
+                      'Confirm the paths in the next steps. The server check will run the selected executable.',
+                    )}
+                  </p>
+                </details>
+              </section>
               <Row {t} field="locale" value={s.locale}>
                 <select
                   value={s.locale}
@@ -489,6 +534,20 @@
                 </select>
               </Row>
               {@render placement()}
+              <Row {t} field="ram_limit_mib" value={s.ram_limit_mib ?? t('Без лимита', 'Unlimited')}>
+                <input
+                  type="number"
+                  min="1"
+                  max="1048576"
+                  placeholder={t('Без лимита', 'Unlimited')}
+                  value={s.ram_limit_mib ?? ''}
+                  oninput={(e) => {
+                    s.ram_limit_mib = e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber
+                    changed(3)
+                  }}
+                />
+                {t('МиБ', 'MiB')}
+              </Row>
               {#if s.mode !== 'cpu'}
                 {#if s.mode === 'hybrid'}
                   <Row {t} field="vram_target_mib" value={s.vram_target_mib}>
@@ -646,6 +705,17 @@
 {/snippet}
 
 <style>
+  .prerequisites {
+    padding: 12px;
+    overflow-wrap: anywhere;
+  }
+  .prerequisites ul {
+    padding-left: 20px;
+    margin-block: 6px;
+  }
+  .prerequisites summary {
+    color: var(--accent-text);
+  }
   dialog.wizard[open]:modal {
     inset: 0;
     width: 100vw;

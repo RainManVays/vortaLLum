@@ -6,6 +6,8 @@ import type { Stored } from './run'
 export class Session implements Chat {
   readonly id: string
   readonly updated_at: number
+  pinned = $state(false)
+  archived = $state(false)
   title = $state('')
   draft = $state('')
   attachments = $state<Chat['attachments']>()
@@ -15,6 +17,8 @@ export class Session implements Chat {
   constructor(data: Chat) {
     this.id = data.id
     this.updated_at = data.updated_at
+    this.pinned = !!data.pinned
+    this.archived = !!data.archived
     this.title = data.title
     this.draft = data.draft
     this.attachments = data.attachments
@@ -74,6 +78,9 @@ export function draftWriter(
     async wait(id: string) {
       while (pending.get(id)?.writing) await pending.get(id)?.writing
       return pending.get(id)?.text
+    },
+    discard(id: string) {
+      pending.delete(id)
     },
     sent(id: string, text: string) {
       const entry = pending.get(id)

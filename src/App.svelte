@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { traceActive } from './trace.svelte'
   import { connectDrag } from './drag'
   import { listen } from '@tauri-apps/api/event'
   import {
     MessagesSquare,
     Box,
     Settings as Cog,
-    ChevronDown,
+    ArrowUpRight,
     PanelLeft,
     Cpu,
     Activity,
@@ -20,7 +21,7 @@
   import { api, errorHint, engineName, modeName, modelName, memory } from './backend'
   import type { Profiles, Settings, Chat, Bootstrap, Status, Model, AppEvent } from './contract'
   import { batchedEvents, currentEvent, event, type Run } from './run'
-  import { Session, rememberPosition, draftWriter } from './session.svelte'
+  import { Session, rememberPosition, lastPosition, type Position, draftWriter } from './session.svelte'
   import Conversation from './Conversation.svelte'
   import Setup from './Setup.svelte'
   import type { ComponentProps } from 'svelte'
@@ -52,9 +53,12 @@
   let side = $state(window.innerWidth >= 1040)
   let continuation = $state<HTMLDialogElement>(null!)
   let summary = $state('')
+  let fromQuestion = $state(false)
   function prepareContinuation() {
     if (!chat) return
-    const excerpt = chat.messages?.filter((m) => m.role === 'assistant' && m.content).at(-1)?.content ?? ''
+    const answer = chat.messages.filter((m) => m.role === 'assistant' && m.content?.trim()).at(-1)?.content
+    fromQuestion = !answer
+    const excerpt = answer || chat.messages.filter((m) => m.role === 'user').at(-1)?.content || chat.draft
     summary = [chat.title, excerpt.slice(0, 800) + (excerpt.length > 800 ? '…' : '')]
       .filter(Boolean)
       .join('\n\n')
@@ -124,8 +128,21 @@
   })
   let fill = $derived(used != null && capacity > 0 ? used / capacity : 0)
   const digits = (value: number) => value.toLocaleString(t('ru', 'en'))
-  let selected = $derived(catalog.find((m) => m.id === settings?.preset))
-  let model = $derived(modelName(selected, settings?.preset ?? ''))
+  const current = $derived(chat?.settings)
+  const selected = $derived(catalog.find((m) => m.id === current?.preset))
+  const model = $derived(modelName(selected, current?.preset ?? ''))
+  const modelState = $derived(
+    status.state === 'ready' && status.preset === current?.preset && status.engine === current?.engine
+      ? 'loaded'
+      : status.state === 'loading'
+        ? 'unknown'
+        : selected?.available
+          ? 'available'
+          : 'missing',
+  )
+  const tracing = traceActive(() => savedProfiles?.logging)
+  const trace = $derived(tracing.active)
+  let completion = $state('')
   let noEngine = $derived(status.state === 'empty' || status.state === 'stopped')
   let stateName = $derived(
     (
@@ -153,6 +170,15 @@
         loading: t('Загрузка модели', 'Loading model'),
       } as Record<string, string>
     )[run?.phase ?? ''] ?? t('Подготовка', 'Preparing'),
+  )
+  const announcement = $derived(
+    run
+      ? run.question
+        ? t('Агент ждёт ответа', 'Agent needs an answer')
+        : run.calls.some((c) => c.status === 'pending')
+          ? t('Агент ждёт разрешения', 'Agent needs permission')
+          : runName
+      : completion,
   )
   const drafts = draftWriter((id, draft) => api('edit_chat', { id, patch: { draft } }), report)
   let started = $state(false)
@@ -187,7 +213,7 @@
       })
       .catch(report)
     const timer = setInterval(() => {
-      if (chat) refresh()
+      if (chat && !setup) refresh()
     }, 2000)
     return () => {
       disposed = true
@@ -214,6 +240,7 @@
       }
       setup = undefined
       chat = new Session(data.chat)
+      archive = !!data.chat.archived
       catalogRoot = data.chat.settings.models_root
       chats = data.chats
       catalog = data.models
@@ -224,6 +251,27 @@
     } catch (e) {
       if (setup) throw e
       report(e)
+    }
+  }
+  async function restartSetup() {
+    if (busy || pending || !chat) return
+    locked = true
+    try {
+      if ((await drafts.wait(chat.id)) !== undefined) {
+        report(t('Сначала сохраните черновик в чате.', 'Save the draft in chat first.'))
+        return
+      }
+      await api('restart_setup')
+      navigate('chat', 'chat', true)
+      draft = profiles = undefined
+      chat = jump = undefined
+      query = ''
+      requestNo++
+      await bootstrap()
+    } catch (e) {
+      report(e)
+    } finally {
+      locked = false
     }
   }
   let lastFault = ''
@@ -253,19 +301,51 @@
     }
   }
   let query = $state('')
+  let archive = $state(false)
+  let jump = $state.raw<{ query: string; positions: number[]; index: number; prior?: Position }>()
   let requestNo = 0
+  let resultQuery = $state('')
+  function moveHit(by: number) {
+    if (!jump) return
+    const size = jump.positions.length
+    jump = { ...jump, index: (jump.index + size + by) % size }
+  }
+  async function removeChat(id: string, token: string) {
+    if (busy || chat?.id !== id) return
+    locked = true
+    try {
+      await drafts.wait(id)
+      await api('delete_chat', { id, token })
+      drafts.discard(id)
+      error = notice = completion = ''
+      rememberPosition(id)
+      if (recovery?.id === id) recovery = undefined
+      chat = draft = profiles = jump = undefined
+      requestNo++
+      chats = []
+      archive = false
+      query = ''
+      if (!cutoff.matches) side = false
+      await bootstrap()
+    } finally {
+      locked = false
+    }
+  }
   async function history(q = query) {
     const n = ++requestNo
     try {
       const results = await api<Chat[]>('list_chats', { query: q })
-      if (n === requestNo && q === query) chats = results
+      if (n === requestNo && q === query) {
+        chats = results
+        resultQuery = q
+      }
     } catch (e) {
       if (n === requestNo && q === query) report(e)
     }
   }
   $effect(() => {
     const input = query
-    if (!started) return
+    if (!started || setup) return
     const timer = setTimeout(() => history(input), 150)
     return () => clearTimeout(timer)
   })
@@ -293,7 +373,7 @@
     if (!modal || pressed !== modal || !isOutside(modal)) return
     pressed = undefined
     if (home && !setup && !isOutside(home)) goHome()
-    else if (modal.hasAttribute('data-help')) modal.close()
+    else if (modal.matches('[data-help], [data-dismissible]')) modal.close()
   }
   function navigate(target: Page, initial = 'chat', force = false) {
     if (!force && locked) return
@@ -323,8 +403,7 @@
     section = initial
     draft = keep && chat ? $state.snapshot(chat.settings) : undefined
     profiles = keep && savedProfiles ? $state.snapshot(savedProfiles) : undefined
-    if (chat && catalogRoot !== chat.settings.models_root)
-      reloadCatalog(chat.settings.models_root)
+    if (chat && catalogRoot !== chat.settings.models_root) reloadCatalog(chat.settings.models_root)
   }
   let catalogRoot = ''
   let scanId = 0
@@ -343,6 +422,7 @@
   }
   async function open(id?: string, initialDraft = '', search = '') {
     if (!chat || locked || page !== 'chat') return
+    if (search.trim() && search !== resultQuery) return
     locked = true
     try {
       const unsaved = id ? await drafts.wait(id) : undefined
@@ -359,11 +439,24 @@
         await api('edit_chat', { id: next.id, patch: { draft: initialDraft } })
       }
       if (!id) query = ''
-      const needle = search.trim().toLowerCase()
-      if (needle) {
-        const index = next.messages?.findIndex((m) => m.content?.toLowerCase().includes(needle)) ?? -1
-        if (index >= 0) rememberPosition(next.id, { index, offset: 0 })
+      const matches =
+        search.trim() && search === query && resultQuery === search
+          ? chats.find((c) => c.id === next.id)?.matches
+          : undefined
+      const prior = id === chat.id && jump ? jump.prior : lastPosition(next.id)
+      jump = undefined
+      if (matches?.length) {
+        const ids = new Set(matches)
+        const positions: number[] = []
+        next.messages?.forEach((m, i) => {
+          if (m.seq != null && ids.has(m.seq)) positions.push(i)
+        })
+        if (positions.length) {
+          jump = { query: search, positions, index: 0, prior }
+          rememberPosition(next.id, { index: positions[0], offset: 0 })
+        }
       }
+      archive = !!next.archived
       draft = undefined
       profiles = undefined
       chat = new Session(next)
@@ -415,8 +508,8 @@
     }
     error = ''
     notice = t(
-      'Проверьте рабочую конфигурацию и нажмите «Загрузить».',
-      'Review the working profile and select Load.',
+      'Проверьте рабочую конфигурацию и нажмите «Выбрать и загрузить».',
+      'Review the working profile and select Choose and load.',
     )
   }
   async function restoreDraft() {
@@ -569,6 +662,12 @@
     }
     if (e.kind === 'run.finished') {
       const id = run.chat
+      completion =
+        e.payload.error || e.payload.status === 'cancelled'
+          ? ''
+          : loadingOnly
+            ? stateName
+            : t('Ответ завершён', 'Reply complete')
       const changedSettings = run.changedSettings
       if (e.payload.error) {
         report(e.payload.error, id)
@@ -636,12 +735,12 @@
       report(e)
     }
   }
-  async function decide(call_id: string, allow: boolean) {
+  async function decide(call_id: string, allow: boolean, always = false) {
     const call = run?.calls.find((c) => c.call_id === call_id)
     if (!run || !call || call.status !== 'pending') return
     call.status = 'executing'
     try {
-      await api('decide_tool', { run_id: run.id, call_id, allow })
+      await api('decide_tool', { run_id: run.id, call_id, allow, always })
     } catch (e) {
       if (!run?.calls.includes(call) || call.status !== 'executing' || call.decision) return
       call.status = 'pending'
@@ -674,8 +773,19 @@
     if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') {
       if (page !== 'chat') navigate('chat')
+      else if ((e.target as Element)?.closest?.('#history-panel')) return
       else if (side && !cutoff.matches) side = false
-      else if (run?.chat === chat?.id) stop()
+      else if (
+        run &&
+        run.chat === chat?.id &&
+        !run.question &&
+        !run.calls.some((c) => c.status === 'pending') &&
+        (e.target as Element)?.closest?.('.chat > section') &&
+        !e.repeat
+      ) {
+        e.preventDefault()
+        stop()
+      }
     }
     if (!e.ctrlKey && !e.metaKey) return
     if (e.code === 'Comma') {
@@ -704,6 +814,7 @@
   <Setup {t} initial={setup} oncomplete={bootstrap} />
 {:else}
   <div class="shell">
+    <span class="sr-only" role="status" aria-atomic="true">{announcement}</span>
     <header class="top">
       <button
         type="button"
@@ -719,18 +830,29 @@
         {#if page === 'chat'}
           <button
             class="icon"
+            id="history-toggle"
+            aria-expanded={side}
+            aria-controls="history-panel"
             aria-label={t('История', 'History')}
             title={t('История', 'History') + ' · Ctrl+K'}
             onclick={() => (side = !side)}><PanelLeft /></button
           >
         {/if}
-        <button class="model" title={model} onclick={() => navigate('models')}>
-          <Box /><span class="ellipsis">{model}</span><ChevronDown />
+        <button
+          class="model"
+          title={t('Открыть модели', 'Open models') + ' · ' + model}
+          onclick={() => navigate('models')}
+        >
+          <Box /><span class="ellipsis">{model}</span><ArrowUpRight />
         </button>
-        <button class="plain engine" onclick={() => navigate('settings', 'memory')}>
-          <Cpu />{engineName(settings.engine, t)}{settings.engine === 'demo'
+        <button
+          class="plain engine"
+          title={t('Открыть настройки движка', 'Open engine settings')}
+          onclick={() => navigate('settings', 'memory')}
+        >
+          <Cpu />{engineName(current?.engine ?? '', t)}{current?.engine === 'demo'
             ? ''
-            : ' · ' + modeName(settings.mode, t)}<ChevronDown />
+            : ' · ' + modeName(current?.mode ?? '', t)}<ArrowUpRight />
         </button>
         <nav>
           {#each [['chat', t('Чат', 'Chat'), MessagesSquare], ['models', t('Модели', 'Models'), Box], ['settings', t('Настройки', 'Settings'), Cog]] as tab}
@@ -765,7 +887,9 @@
           >
         {:else if error.startsWith('context_full') && page === 'chat'}
           <button onclick={() => navigate('settings', 'chat')}>{t('Изменить окно', 'Adjust window')}</button>
-          <button onclick={prepareContinuation}>{t('Продолжить с резюме', 'Continue with a summary')}</button>
+          <button onclick={prepareContinuation}
+            >{t('Создать чат с отрывком', 'Create chat with excerpt')}</button
+          >
         {/if}
         <button class="icon" aria-label={t('Закрыть', 'Close')} onclick={() => (error = notice = '')}
           ><X /></button
@@ -800,37 +924,44 @@
     <main>
       {#if chat && defaults}
         {#key chat}
-            <Conversation
-              visible={page === 'chat'}
-              {chat}
-              {drafts}
-              {chats}
-              {side}
-              bind:query
-              {open}
-              {save}
-              {send}
-              {stop}
-              {stopping}
-              {busy}
-              {run}
-              {runName}
-              {decide}
-              {answer}
-              profiles={savedProfiles}
-              prompts={savedProfiles?.prompts ?? []}
-              {t}
-              {model}
-              {report}
-              {history}
-              settings={(initial) => navigate('settings', initial)}
-              models={() => navigate('models')}
-            />
+          <Conversation
+            visible={page === 'chat'}
+            {chat}
+            {drafts}
+            {chats}
+            {side}
+            closeHistory={() => (side = false)}
+            {modelState}
+            {removeChat}
+            bind:archive
+            bind:jump
+            {moveHit}
+            bind:query
+            {open}
+            {save}
+            {send}
+            {stop}
+            {stopping}
+            {busy}
+            {run}
+            {runName}
+            {decide}
+            {answer}
+            profiles={savedProfiles}
+            prompts={savedProfiles?.prompts ?? []}
+            {t}
+            {model}
+            {report}
+            {history}
+            settings={(initial) => navigate('settings', initial)}
+            models={() => navigate('models')}
+          />
         {/key}
         {#if draft && profiles && savedProfiles}
           {#key profileVersion}
             <Profile
               {t}
+              chatId={chat.id}
               visible={page !== 'chat'}
               initial={section}
               modelsPage={page === 'models'}
@@ -851,6 +982,9 @@
               {deferrable}
               onapply={(load, selection) => save(selection, load)}
               oncancel={() => navigate('chat', 'chat', true)}
+              {stateName}
+              {trace}
+              onsetup={restartSetup}
               onunload={unload}
               onerror={report}
             />
@@ -870,12 +1004,13 @@
       <div class="status">
         <button
           class="diagnostics"
+          aria-describedby="runtime-state"
           aria-label={t('Диагностика', 'Diagnostics')}
           title={t('Диагностика', 'Diagnostics')}
           onclick={() => navigate('settings', 'metrics')}
         >
           <span class="dot" class:live={!!run || status.state === 'ready'}></span>
-          <span class="state ellipsis"
+          <span id="runtime-state" class="state ellipsis"
             >{run
               ? runName
               : status.engine === 'demo'
@@ -893,7 +1028,7 @@
             >
           {/if}
           <span class="cpu">CPU {settings.threads} {t('пот.', 'threads')}</span><span class="memory"
-            >RAM {memory(status.ram_mib, t)}</span
+            >RAM {memory(status.ram_limit_mib ? status.ram_charged_mib : status.ram_mib, t)}{status.ram_limit_mib ? ' / ' + memory(status.ram_limit_mib, t) : ''}</span
           >
           <span class="memory"
             >VRAM {memory(status.vram_mib, t)}{settings.mode === 'hybrid' && settings.engine !== 'demo'
@@ -902,8 +1037,23 @@
           >
           <Activity />
         </button>
+        {#if trace}
+          <button class="trace" onclick={() => navigate('settings', 'logging')}>
+            TRACE · {t('записывается содержимое', 'recording content')}
+          </button>
+        {/if}
         <button
           class="context"
+          aria-label={t('Контекст · Последний вызов', 'Context · Last call') +
+            ' · ' +
+            (used ?? '—') +
+            ' / ' +
+            capacity +
+            (fill >= 0.9
+              ? t(' · Почти заполнен', ' · Almost full')
+              : fill >= 0.75
+                ? t(' · Заполнено ≥75 %', ' · ≥75% used')
+                : '')}
           onclick={() => navigate('settings', 'chat')}
           title={t(
             'Токены последнего вызова / размер окна. Задано',
@@ -913,7 +1063,9 @@
             settings.context +
             (loadedContext ? ' · ' + t('Загружено', 'Loaded') + ' ' + loadedContext : '')}
         >
-          {t('Контекст', 'Context')}
+          {#if fill >= 0.9}{t('Почти заполнен', 'Almost full')}
+          {:else if fill >= 0.75}{t('Заполнено ≥75 %', '≥75% used')}
+          {:else}{t('Контекст', 'Context')}{/if}
           <span class:yellow={fill >= 0.75 && fill < 0.9} class:red={fill >= 0.9}
             >{used != null ? digits(used) : '—'} / {capacity ? digits(capacity) : '—'}</span
           >
@@ -921,15 +1073,19 @@
       </div>
     {/if}
   </div>
-  <dialog bind:this={continuation}>
-    <h2>{t('Продолжить с резюме', 'Continue with a summary')}</h2>
+  <dialog bind:this={continuation} aria-labelledby="excerpt-title">
+    <h2 id="excerpt-title">{t('Создать чат с отрывком', 'Create chat with excerpt')}</h2>
     <p>
+      {fromQuestion
+        ? t('Взят последний вопрос.', 'Using the last question.')
+        : t('Взят отрывок из последнего ответа.', 'Using the last answer excerpt.')}
       {t(
-        'Отредактируйте название и отрывок из ответа. Текст станет черновиком нового диалога. История и файлы останутся в исходном диалоге.',
-        'Edit the title and answer excerpt. The text becomes a draft in a new chat. History and files stay in the original conversation.',
+        'Отредактируйте название и отрывок. Текст станет черновиком нового диалога. История и файлы останутся в исходном диалоге.',
+        'Edit the title and excerpt. The text becomes a draft in a new chat. History and files stay in the original conversation.',
       )}
     </p>
-    <textarea aria-label={t('Резюме', 'Summary')} bind:value={summary} rows="8" style="width:100%"></textarea>
+    <textarea aria-label={t('Отрывок', 'Excerpt')} bind:value={summary} rows="8" style="width:100%"
+    ></textarea>
     <footer>
       <button onclick={() => continuation.close()}>{t('Отмена', 'Cancel')}</button>
       <button class="primary" disabled={!summary.trim() || busy} onclick={continueDraft}
@@ -1081,6 +1237,16 @@
     gap: 1rem;
     justify-content: flex-start;
   }
+  .status .trace {
+    flex: none;
+    color: var(--warn-text);
+    background: var(--warn-bg);
+    font-weight: 650;
+    font-family: var(--font-ui);
+    font-size: 0.93rem;
+    white-space: normal;
+    max-width: 35vw;
+  }
   .context {
     flex: none;
   }
@@ -1167,7 +1333,7 @@
     background: var(--warn-bg);
     color: var(--warn-text);
   }
-  @media (max-width: 980px) {
+  @media (max-width: 70rem) {
     nav button span {
       display: none;
     }

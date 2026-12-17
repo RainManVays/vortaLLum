@@ -1,16 +1,23 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte'
+  import type { SearchJump } from './contract'
   import type { Stored } from './run'
   import { lastPosition, rememberPosition } from './session.svelte'
 
   let {
     id,
     messages,
+    jump,
+    query,
+    clearJump,
     stick = $bindable(),
     children,
   }: {
     id: string
     messages: Stored[]
+    jump?: SearchJump
+    query: string
+    clearJump: () => void
     stick: boolean
     children: Snippet<[Stored]>
   } = $props()
@@ -40,6 +47,16 @@
   const rows = $derived(messages.slice(start, start + limit))
   const after = $derived(offsets[messages.length] - offsets[start + rows.length])
 
+  $effect(() => {
+    if (!jump) return
+    const reset = query !== jump.query
+    position = reset ? jump.prior : { index: jump.positions[jump.index], offset: 0 }
+    stick = !position
+    if (position) center = position.index
+    rememberPosition(id, position)
+    if (reset) clearJump()
+    tick().then(positionFeed)
+  })
   function measure() {
     if (!slice?.isConnected) return
     let changed = false
@@ -57,7 +74,9 @@
       // Anchor by message, not absolute pixels: earlier rows may have just
       // acquired real heights or been rewrapped after a font/width change.
       const offset = offsets[Math.min(position.index, messages.length)]
-      feed.scrollTop = inset + offset + position.offset
+      // Fractional line heights can leave a sliver of the preceding row at the top.
+      const target = inset + offset + position.offset
+      feed.scrollTop = position.offset === 0 ? Math.ceil(target) : target
     }
   }
   function scroll() {
@@ -99,11 +118,18 @@
     feed = slice.closest('.feed')!
     inset = parseFloat(getComputedStyle(slice.parentElement!).paddingTop)
     feed.addEventListener('scroll', scroll)
-    const observer = new ResizeObserver(() => {
+    let chatSize = ''
+    const observer = new ResizeObserver((entries) => {
       measure()
+      // Reflow after a window/font change keeps the last line visible for readers following the end.
+      const size = getComputedStyle(feed).getPropertyValue('--chat-font-size')
+      const reflow = chatSize !== size || entries.some(({ target }) => target === feed)
+      chatSize = size
+      if (stick && reflow) feed.scrollTop = feed.scrollHeight
       // Expanding a code block or a tool at the end must leave its heading in view.
-      if (stick && feed.scrollHeight - feed.scrollTop - feed.clientHeight >= 60) scroll()
+      else if (stick && feed.scrollHeight - feed.scrollTop - feed.clientHeight >= 60) scroll()
     })
+    observer.observe(feed)
     observer.observe(slice)
     return () => {
       observer.disconnect()
@@ -115,12 +141,20 @@
 <div style:height={offsets[start] + 'px'}></div>
 <div bind:this={slice}>
   {#each rows as msg, i (msg)}
-    <div class="history-row" data-index={start + i}>{@render children(msg)}</div>
+    <div class="history-row" class:match={jump?.positions[jump.index] === start + i} data-index={start + i}>
+      {@render children(msg)}
+    </div>
   {/each}
 </div>
 <div style:height={after + 'px'}></div>
 
 <style>
+  .match {
+    margin-inline: -9px;
+    padding-inline: 9px;
+    background: var(--accent-bg);
+    box-shadow: inset 3px 0 var(--accent-text);
+  }
   .history-row {
     display: flow-root;
   }
