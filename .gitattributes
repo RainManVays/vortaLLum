@@ -4,3 +4,8 @@
 *.sse text eol=lf whitespace=-blank-at-eof
 *.jsonl text eol=lf
 *.sh text eol=lf
+
+# Application languages. Python helpers are used for packaging and tests.
+*.rs linguist-language=Rust linguist-detectable
+scripts/**/*.py linguist-detectable=false
+tests/**/*.py linguist-detectable=false
