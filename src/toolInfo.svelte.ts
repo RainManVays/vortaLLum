@@ -210,6 +210,8 @@ export function fileResultLabel(t: T, name: string, status: string, result?: str
     read_file_required_before_edit: t('Сначала прочитайте файл', 'Read file before editing'),
     full_read_required_before_edit: t('Требуется полное чтение', 'Full read required'),
     permission_denied: t('Нет доступа', 'Permission denied'),
+    workspace_changed: t('Папка проекта перемещена. Выберите её заново.', 'Project folder moved. Select it again.'),
+    file_changed: t('Файл изменился. Откройте предпросмотр заново.', 'File changed. Preview it again.'),
   }
   if (Object.hasOwn(reasons, code)) return reasons[code]
 }

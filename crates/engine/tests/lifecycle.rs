@@ -58,7 +58,7 @@ class API(BaseHTTPRequestHandler):
             return self.reply({},401)
         body=json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
         if self.path=="/props":
-            return self.reply({"model_alias":get("--alias"),"model_path":get("--model"),
+            return self.reply({"model_alias":get("--alias"),"model_path":get("--model"),"build_info":"b13017 "+key,
                 "default_generation_settings":{"n_ctx":int(get("--ctx-size"))}})
         if self.path=="/api/params":
             return self.reply([{"key":k} for k in ("model","threads","ctx-size","gpu-layers","moe-stream")])
@@ -71,7 +71,7 @@ class API(BaseHTTPRequestHandler):
             if self.command=="PUT":
                 cfg=dict(body,valid=True)
                 if scenario=="rejected":
-                    cfg["rejected"]={"threads":"simulated refusal"}
+                    cfg["rejected"]={"threads":"simulated refusal "+key}
                 if scenario=="mismatch":
                     cfg["values"]["threads"]=99
             return self.reply(cfg)
@@ -87,7 +87,7 @@ class API(BaseHTTPRequestHandler):
         if self.path=="/tokenize":return self.reply({"tokens":[1,2,3]})
         assert self.path=="/v1/chat/completions"
         text=body["messages"][-1]["content"]
-        if text=="context":return self.reply({"code":"context_full","error":"window"},400)
+        if text=="context":return self.reply({"code":"context_full","error":"Bearer "+key},400)
         if text=="hang":time.sleep(60)
         if text=="broken":
             self.send_response(200)
@@ -190,10 +190,16 @@ fn repeated_load_stream_cancel_and_stop() {
         profile["temperature"] = json!(0.1);
         engine.load(&profile, &cancel, &mut |_, _| {}).unwrap();
         assert_eq!(engine.status()["pid"], pid);
-        assert!(engine
-            .generate(body("context"), &cancel, &mut |_, _| {})
-            .unwrap_err()
-            .starts_with("context_full"));
+        // T18: a diagnostic response reflecting the per-launch credential.
+        if kind == "native" {
+            assert!(engine.status()["version"].is_null());
+        }
+        assert_eq!(
+            engine
+                .generate(body("context"), &cancel, &mut |_, _| {})
+                .unwrap_err(),
+            "context_full: HTTP 400"
+        );
         assert_eq!(engine.status()["state"], "ready");
         let answer = engine
             .generate(body("hello"), &cancel, &mut |_, _| {})
@@ -289,7 +295,11 @@ fn check_bigmoe_recovery(root: &Path, model: &Path) {
             assert_eq!(engine.status()["streaming"], true);
             engine.stop();
         } else {
-            assert!(result.unwrap_err().starts_with(expected));
+            let err = result.unwrap_err();
+            assert!(err.starts_with(expected));
+            if scenario == "rejected" {
+                assert_eq!(err, "invalid_config: rejected threads");
+            }
             assert!(states.iter().all(|v| v != "ready"));
             assert_eq!(
                 engine.status()["state"],

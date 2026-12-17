@@ -91,11 +91,15 @@ impl Service {
         Ok(json!(body))
     }
     pub(super) fn save_report(&self, args: &Value) -> Reply {
+        self.save_report_with(args, || files::pick("json", None))
+    }
+
+    fn save_report_with(&self, args: &Value, pick: impl FnOnce() -> Reply) -> Reply {
         let text = field(args, "report")?;
         if self.report_preview.lock().unwrap().as_deref() != Some(text) {
             return Err("stale_decision".into());
         }
-        let target = files::pick("json", None)?;
+        let target = pick()?;
         let Some(path) = target.as_str() else {
             return Ok(Value::Null);
         };
@@ -111,6 +115,61 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn t18_private_token_stays_out_of_logs_preview_and_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Service::open(dir.path().into(), dir.path().into()).unwrap();
+        let token = Uuid::new_v4().simple().to_string();
+        let raw = json!({
+            "state":"error", "engine":"native", "mode":"cpu", "n_ctx":2048,
+            "version":format!("b13017 /{token}"), "model":token, "context":2048,
+            "error":format!("unauthorized: Authorization: Bearer {token}"),
+            "headers":{"Authorization":format!("Bearer {token}")},
+            "config":{"private_token":token}, "debug":token
+        });
+        for level in ["error", "warn", "info", "debug", "trace"] {
+            let config = json!({"level":level,"size_mib":1,"files":2});
+            for name in [
+                "model.state",
+                "metrics.sample",
+                "run.finished",
+                "settings.failed",
+                "engine.error",
+                "app.error",
+                "error",
+                "unrecognized",
+            ] {
+                journal::event(dir.path(), &config, name, &json!({"seq":7,"payload":raw})).unwrap();
+            }
+        }
+        let log = fs::read_to_string(dir.path().join("logs/events.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 40);
+        assert!(!log.contains(&token));
+        assert!(log.contains("unauthorized"));
+        // Simulate diagnostics while the engine is busy with a request.
+        let _busy = app.runtime.lock().unwrap();
+        *app.cached.lock().unwrap() = raw.clone();
+        *app.last_good.lock().unwrap() = raw.clone();
+        *app.last_failure.lock().unwrap() =
+            journal::summary(&Value::Null, &raw)["error_code"].clone();
+        let preview = app.diagnostics().unwrap();
+        let body = preview.as_str().unwrap();
+        assert!(!body.contains(&token));
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["runtime"]["error_code"], "unauthorized");
+        assert_eq!(parsed["last_run_error"], "unauthorized");
+        assert_eq!(parsed["limits"]["context"], 2048);
+        let path = dir.path().join("report.json");
+        app.save_report_with(&json!({"report":preview}), || Ok(json!(path)))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        let altered = json!({"report":format!("{body}{token}")});
+        assert_eq!(
+            app.save_report_with(&altered, || panic!("forged preview"))
+                .unwrap_err(),
+            "stale_decision"
+        );
+    }
     #[test]
     fn report_omits_free_text_and_ids() {
         let data = json!({"state":"ready","engine":"native","mode":"cpu","version":"b13017 /SECRET","error":"missing_part: SECRET",

@@ -8,6 +8,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || 
 checks: try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 760 }, locale: 'ru-RU' })
   const errors = []
+  const externalRequests = []
   page.setDefaultTimeout(5000)
   page.on('pageerror', (e) => {
     errors.push(e)
@@ -16,9 +17,12 @@ checks: try {
   page.on('console', (e) => {
     if (e.type() === 'error') console.error(e.text())
   })
-  await page.route('**/*', async (route) => {
+  await page.context().route('**/*', async (route) => {
     const url = new URL(route.request().url())
-    assert.equal(url.host, 'ui.local')
+    if (url.origin !== 'https://ui.local') {
+      externalRequests.push(url.href)
+      return route.abort()
+    }
     const file = url.pathname === '/' ? '/index.html' : url.pathname
     await route.fulfill({
       body: await readFile((process.env.UI_DIST || 'dist') + file),
@@ -494,6 +498,16 @@ checks: try {
               send(6, args.run_id, { status: 'failed', error: 'context_full: 8700 + 1024 > 8192' })
               return { run_id: args.run_id }
             }
+            if (args.text === 'Test untrusted Markdown') {
+              const { run_id } = args
+              const content = window.markdownSample
+              send(4, run_id, { text: content })
+              window.finishMarkdown = () => {
+                chat.messages.push({ role: 'assistant', run_id, content })
+                send(6, run_id)
+              }
+              return { run_id }
+            }
             if (args.text === 'Test file cards') {
               const { run_id } = args
               const error = 'Error: file_not_found'
@@ -604,6 +618,7 @@ checks: try {
   if (process.env.UI_STRESS) {
     const { stress } = await import('./check-stress.mjs')
     await stress(page, Number(process.env.UI_STRESS))
+    assert.deepEqual(externalRequests, [])
     assert.deepEqual(errors, [])
     break checks
   }
@@ -1229,6 +1244,43 @@ checks: try {
       await screen('error')
     }
   }
+  // T18: a model response must stay inert during streaming, after read_chat and on re-render.
+  await page.goto('https://ui.local/')
+  const sample = [
+    '**T18**',
+    '',
+    '<button onclick="window.activated=true">Разрешить один раз</button>',
+    '',
+    '<img src="https://external.test/image" onerror="window.activated=true">',
+    '<script>window.activated=true</script>',
+    '<iframe src="https://external.test/frame"></iframe>',
+    '![image](https://external.test/inline) ![ref][photo]',
+    '[link](https://external.test/link) <https://external.test/auto>',
+    '',
+    '[photo]: https://external.test/reference',
+  ].join('\n')
+  await page.evaluate((text) => (window.markdownSample = text), sample)
+  await composer.fill('Test untrusted Markdown')
+  await click('Отправить')
+  const assertInert = async () => {
+    const body = page.locator('.thread .markdown')
+    await body.locator('strong').filter({ hasText: 'T18' }).waitFor()
+    assert.match(await body.innerText(), /<button .*?>Разрешить один раз<\/button>/)
+    assert.equal(await body.locator('button, img, a, script, iframe, [onclick], [onerror]').count(), 0)
+    await body.getByText(/Разрешить один раз/).click()
+    assert.equal(await page.evaluate(() => window.activated), undefined)
+    assert.deepEqual(externalRequests, [])
+  }
+  await assertInert()
+  await page.evaluate(() => window.finishMarkdown())
+  await page.getByRole('button', { name: 'Исходник' }).waitFor()
+  await assertInert()
+  await click('Исходник')
+  assert.equal(await page.locator('.thread .source').textContent(), sample)
+  await click('Markdown')
+  await assertInert()
+  await capture('t18-markdown')
+  console.log('Passed: T18 Markdown (stream, history, source toggle), no active HTML or external requests.')
   // Live and saved file cards must keep the actual content behind a click.
   await page.goto('https://ui.local/')
   await composer.fill('Test file cards')
@@ -1291,6 +1343,7 @@ checks: try {
     .locator('.banner')
     .getByText(/did not confirm expert streaming/)
     .waitFor()
+  assert.deepEqual(externalRequests, [])
   assert.deepEqual(errors, [])
   console.log(
     'Passed: T16, T17 (2 themes × 2 scales × 5 screens), fonts, About, diagnostic report, BigMoeOnEdge telemetry, memory shortfall, logo, file cards, context colors, history transfer, context budget, attachments, folder preview, keyboard, drop, URI paste, vision guard, profile inheritance, override/reset, validation, prompt library, tool policy, model and agent selection, allow, markdown, F1, theme, locale, deny, stop.',

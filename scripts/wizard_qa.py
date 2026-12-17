@@ -3,7 +3,8 @@
 Run with python3 -B scripts/wizard_qa.py --package path/to/vortallum.deb.
 Requires Linux user namespaces, bwrap, dpkg-deb, xvfb-run, dbus-run-session,
 xdotool, and python3-pyatspi for the system Python. All UI actions use real
-mouse and keyboard input. Read-only SQLite queries verify persistence.
+mouse and keyboard input. After the persistence checks, T18 seeds a synthetic
+reply in the isolated temporary history and checks the packaged WebKit view.
 """
 import argparse
 import hashlib
@@ -197,12 +198,14 @@ def remaining(root, watched):
     return live
 
 
-def launch(first):
+def launch(first, sample=None):
     proc = sp.Popen([APP], start_new_session=True, stdout=sp.DEVNULL)
     try:
         wid = wait(proc, "window", lambda: window(proc), 20)
         x("windowfocus", "--sync", wid)
-        if first:
+        if sample:
+            pid, answer = None, sample
+        elif first:
             wizard(proc)
             pid, answer = submit(proc)
         else:
@@ -210,7 +213,11 @@ def launch(first):
             answer = transcript()[-1]["content"].strip()
             require(answer == "4" and snapshot()["complete"], "Lost persisted turn or setup")
         find(proc, "paragraph", answer)
-        if first:
+        if sample:
+            # A real button would expose its label as a control, not the
+            # original markup as literal paragraph text.
+            find(proc, "paragraph", '<img src="http://127.0.0.1:9933/t18">')
+        elif first:
             enter(proc, "Message", "reopen")
             wait(proc, "saved draft", lambda: query("SELECT draft FROM chats") == [("reopen",)])
         else:
@@ -280,7 +287,6 @@ def isolated():
     with socket.create_connection(("127.0.0.1", 9933), timeout=1):
         conn, _ = guard.accept()
         conn.close()
-    guard.close()
     result.update(foreign_listener="preserved", duplicate_launches=2, active_turn="cancelled")
     require(query("PRAGMA integrity_check") == [("ok",)], "Corrupt history")
     require(not query("PRAGMA foreign_key_check"), "Broken foreign keys")
@@ -291,6 +297,22 @@ def isolated():
     result.update(preset=settings["preset"], context=settings["context"], threads=settings["threads"],
                   server_sha256=snapshot()["sha256"], integrity="ok", network="loopback only",
                   history_permissions=oct(HISTORY.stat().st_mode & 0o777), draft_restored=True)
+    sample = '<button onclick="window.close()">T18 approval</button>'
+    with closing(sqlite3.connect(HISTORY)) as test_db, test_db:
+        test_db.execute("UPDATE messages SET body=json_set(body, '$.content', ?) WHERE seq="
+                        "(SELECT min(seq) FROM messages WHERE json_extract(body, '$.role')='assistant')",
+                        (sample + '\n\n<img src="http://127.0.0.1:9933/t18">',))
+    result["t18"] = launch(False, sample)
+    guard.settimeout(.2)
+    try:
+        conn, _ = guard.accept()
+    except TimeoutError:
+        result["t18"]["image_requests"] = 0
+    else:
+        conn.close()
+        raise RuntimeError("Unexpected connection from rendered Markdown")
+    finally:
+        guard.close()
     print("WIZARD_RESULT " + json.dumps(result))
 
 

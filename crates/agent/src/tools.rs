@@ -1,12 +1,13 @@
 //! Linux-only, descriptor-relative workspace operations. No shell or network access.
 use crate::{check_cancel, Result};
-use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
+use rustix::fs::{openat2, Mode, OFlags, ResolveFlags, CWD};
+use rustix::io::Errno;
 use serde_json::{json, Value};
 use similar::TextDiff;
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{File, Permissions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -145,14 +146,24 @@ fn fd_path(file: &File) -> PathBuf {
 // Open without dereferencing any symlink or crossing mounts. Inspect the pinned
 // object before asking for read access so a device/FIFO cannot be read by mistake.
 fn resolve(root: &File, path: &Path) -> std::io::Result<File> {
-    Ok(openat2(
+    openat2(
         root,
         path,
         OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
-    )?
-    .into())
+    )
+    .map(File::from)
+    .map_err(|e| match e {
+        Errno::LOOP | Errno::XDEV => std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "permission_denied: symlinks and mount points are excluded",
+        ),
+        Errno::ACCESS | Errno::PERM => {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission_denied")
+        }
+        _ => e.into(),
+    })
 }
 
 #[derive(Clone, PartialEq)]
@@ -205,7 +216,6 @@ fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
 fn document(root: &File, path: &Path) -> Result<Snapshot> {
     let file = resolve(root, path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "file_not_found".to_owned(),
-        std::io::ErrorKind::PermissionDenied => "permission_denied".to_owned(),
         _ => e.to_string(),
     })?;
     read_text(&file, MAX_FILE)
@@ -301,13 +311,24 @@ impl Workspace {
         } else {
             return Err("workspace_required".into());
         };
-        if !path.is_absolute() || path.parent().is_none() || path.canonicalize()? != path {
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path.components().any(|c| c == Component::ParentDir)
+        {
             return Err("invalid_workspace".into());
         }
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32)
-            .open(&path)?;
+        // Pin the workspace in a single lookup. A separate canonicalize/open
+        // sequence would allow swapping an ancestor between the two calls.
+        let root = File::from(
+            openat2(
+                CWD,
+                &path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|_| "invalid_workspace")?,
+        );
         Ok(Self {
             root,
             path,
@@ -328,19 +349,36 @@ impl Workspace {
         )?)
     }
 
+    fn verify_root(&self) -> Result<()> {
+        if std::fs::read_link(fd_path(&self.root))? != self.path {
+            return Err("workspace_changed".into());
+        }
+        Ok(())
+    }
+
+    fn verify_parent(&self, path: &Path, expected: (u64, u64)) -> Result<()> {
+        self.verify_root()?;
+        if identity(&self.parent(path)?)? != expected {
+            return Err("file_changed".into());
+        }
+        Ok(())
+    }
+
     // Existing file contents only come from a read authorized earlier in this run.
     pub fn preview(&mut self, name: &str, args: &Value) -> Result<Option<Edit>> {
         if !matches!(name, "write_file" | "replace_in_file" | "apply_changes") {
             return Ok(None);
         }
+        self.verify_root()?;
         let path = path_arg(name, args)?;
         let parent = identity(&self.parent(path)?)?;
         let before = self.reads.get(path);
-        if before.is_none() {
-            match resolve(&self.root, path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "write_file" => (),
-                _ => return Err("full_read_required_before_edit: read the entire file first. Editing is limited to 64 KiB.".into()),
-            }
+        match (before, resolve(&self.root, path)) {
+            (_, Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e.into()),
+            (Some(snapshot), Ok(file)) if identity(&file)? == snapshot.identity => (),
+            (Some(_), _) => return Err("file_changed".into()),
+            (None, Err(e)) if e.kind() == std::io::ErrorKind::NotFound && name == "write_file" => (),
+            _ => return Err("full_read_required_before_edit: read the entire file first. Editing is limited to 64 KiB.".into()),
         }
         let old = before.as_ref().map_or("", |s| s.text.as_str());
         let after = if name == "apply_changes" {
@@ -383,9 +421,7 @@ impl Workspace {
         cancel: &AtomicBool,
     ) -> Result<String> {
         check_cancel(cancel)?;
-        if std::fs::read_link(fd_path(&self.root))? != self.path {
-            return Err("workspace_changed".into());
-        }
+        self.verify_root()?;
         if matches!(name, "run_bash" | "run_python") {
             if std::env::home_dir().is_some_and(|home| home.starts_with(&self.path)) {
                 return Err("select_project_subdirectory".into());
@@ -500,6 +536,10 @@ impl Workspace {
         if bytes.len() > 2 * 1024 * 1024 {
             return Err("download_too_large".into());
         }
+        // The pinned directory may have moved outside the workspace while
+        // waiting for the network. Check before writing even temporary bytes.
+        let expected = identity(&parent)?;
+        self.verify_parent(path, expected)?;
         let dir = fd_path(&parent);
         let target = dir.join(path.file_name().ok_or("invalid_path")?);
         let mut stage = NamedTempFile::new_in(&dir)?;
@@ -508,11 +548,7 @@ impl Workspace {
             .as_file()
             .set_permissions(Permissions::from_mode(0o600))?;
         stage.as_file().sync_all()?;
-        if std::fs::read_link(fd_path(&self.root))? != self.path
-            || identity(&parent)? != identity(&self.parent(path)?)?
-        {
-            return Err("file_changed".into());
-        }
+        self.verify_parent(path, expected)?;
         check_cancel(cancel)?;
         stage
             .persist_noclobber(&target)
@@ -543,11 +579,7 @@ impl Workspace {
             }
         }
         // The parent could have been replaced while staging or syncing.
-        if std::fs::read_link(fd_path(&self.root))? != self.path
-            || identity(&self.parent(path)?)? != edit.parent
-        {
-            return Err("file_changed".into());
-        }
+        self.verify_parent(path, edit.parent)?;
         check_cancel(cancel)?;
         if edit.before.is_some() {
             stage.persist(&target)?;
@@ -678,8 +710,139 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
     fn read(workspace: &mut Workspace, args: Value) -> Result<String> {
         workspace.execute("read_file", &args, None, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn t18_symlinks_are_excluded_from_all_workspace_reads_and_creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("local.txt"), "needle local").unwrap();
+        fs::write(outside.join("other.txt"), "needle private").unwrap();
+        symlink(outside.join("other.txt"), root.join("alias.txt")).unwrap();
+        symlink("../outside", root.join("linked")).unwrap();
+        symlink("../outside/new.txt", root.join("dangling.txt")).unwrap();
+        let mut w = Workspace::open(root.to_str(), false).unwrap();
+        let cancel = AtomicBool::new(false);
+        for path in [
+            "alias.txt",
+            "linked/other.txt",
+            "dangling.txt",
+            "linked/new.txt",
+        ] {
+            let err = read(&mut w, json!({"path":path})).unwrap_err();
+            assert!(err.to_string().starts_with("permission_denied"), "{err}");
+            let args = json!({"paths":["local.txt", path]});
+            assert!(w
+                .execute("read_multiple_files", &args, None, &cancel)
+                .is_err());
+            assert!(w.reads.is_empty());
+            let write = json!({"path":path, "content":"new"});
+            assert!(w.preview("write_file", &write).is_err());
+            assert!(w
+                .download(Path::new(path), &cancel, || panic!("unexpected fetch"))
+                .is_err());
+        }
+        for (name, pattern) in [
+            ("directory_tree", ""),
+            ("glob", "**/*.txt"),
+            ("search_content", "needle"),
+        ] {
+            let mut args = json!({"path":".","pattern":pattern});
+            let out = w.execute(name, &args, None, &cancel).unwrap();
+            assert_eq!(out.lines().count(), 1, "{out}");
+            assert!(
+                out.contains("local.txt") && !out.contains("private"),
+                "{out}"
+            );
+            args["path"] = json!("linked");
+            assert!(w.execute(name, &args, None, &cancel).is_err());
+        }
+        assert_eq!(
+            fs::read_to_string(outside.join("other.txt")).unwrap(),
+            "needle private"
+        );
+        assert!(!outside.join("new.txt").exists());
+    }
+
+    #[test]
+    fn t18_symlink_swap_invalidates_cached_read_and_pending_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let old = sub.join("file");
+        let outside = dir.path().join("outside");
+        fs::write(&outside, "unchanged").unwrap();
+        fs::write(&old, "original").unwrap();
+        let mut w = Workspace::open(root.to_str(), false).unwrap();
+        let cancel = AtomicBool::new(false);
+        read(&mut w, json!({"path":"sub/file"})).unwrap();
+        let args = json!({"path":"sub/file","old_str":"original","new_str":"changed"});
+        let edit = w.preview("replace_in_file", &args).unwrap();
+        fs::rename(&old, sub.join("saved")).unwrap();
+        symlink(&outside, &old).unwrap();
+        assert!(w.preview("replace_in_file", &args).is_err());
+        assert!(w.execute("replace_in_file", &args, edit, &cancel).is_err());
+        assert!(old.is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "unchanged");
+        let create = json!({"path":"sub/new","content":"new"});
+        let edit = w.preview("write_file", &create).unwrap();
+        fs::rename(&sub, root.join("saved")).unwrap();
+        symlink(dir.path(), &sub).unwrap();
+        assert!(w.execute("write_file", &create, edit, &cancel).is_err());
+        assert!(!dir.path().join("new").exists());
+        assert!(!root.join("saved/new").exists());
+    }
+
+    #[test]
+    fn t18_symlink_in_workspace_root_or_ancestor_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let mut w = Workspace::open(root.to_str(), false).unwrap();
+        let moved = dir.path().join("moved");
+        fs::rename(&root, &moved).unwrap();
+        symlink(&moved, &root).unwrap();
+        assert!(Workspace::open(root.to_str(), false).is_err());
+        assert!(Workspace::open(root.join("sub").to_str(), false).is_err());
+        let err = read(&mut w, json!({"path":"missing"})).unwrap_err();
+        assert_eq!(err.to_string(), "workspace_changed");
+        let args = json!({"path":"new","content":"new"});
+        assert!(w.preview("write_file", &args).is_err());
+    }
+
+    #[test]
+    fn t18_download_rechecks_directory_before_staging_after_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let sub = root.join("sub");
+        let moved = dir.path().join("outside");
+        fs::create_dir_all(&sub).unwrap();
+        let w = Workspace::open(root.to_str(), false).unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = w.download(Path::new("sub/new"), &cancel, || {
+            fs::rename(&sub, &moved).unwrap();
+            symlink(&moved, &sub).unwrap();
+            File::open(&moved)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+            Ok(vec![42])
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+        // Creating then removing a temporary file would change the mtime.
+        assert_eq!(
+            moved.metadata().unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH
+        );
     }
 
     #[test]

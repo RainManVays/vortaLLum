@@ -191,6 +191,13 @@ pub(super) struct Api {
 }
 
 impl Api {
+    pub fn version(&self, value: &Value) -> Value {
+        value
+            .as_str()
+            .filter(|s| s.len() <= 256 && !s.contains(&self.key))
+            .map_or(Value::Null, |s| Value::String(s.to_owned()))
+    }
+
     pub fn request<'a>(
         &self,
         route: &str,

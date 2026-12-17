@@ -235,6 +235,11 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
             | "context_full"
             | "server_killed_possible_oom"
             | "missing_part"
+            | "unauthorized"
+            | "engine_error"
+            | "load_failed"
+            | "busy"
+            | "outside_models_dir"
             | "timeout"
             | "cancelled" => code,
             _ => "other",
@@ -299,6 +304,13 @@ fn sanitize_credentials(value: &mut Value) {
                     | "api_key"
                     | "x-api-key"
                     | "api-key"
+                    | "apikey"
+                    | "token"
+                    | "private_token"
+                    | "private-token"
+                    | "x-auth-token"
+                    | "password"
+                    | "client_secret"
                     | "access_token"
                     | "refresh_token"
                     | "cookie"
@@ -342,16 +354,30 @@ fn write(dir: &Path, config: Config, name: &str, data: &Value, level: usize) -> 
     }
     let mut record =
         json!({"at_ms":at,"journal_seq":writer.seq,"level":LEVELS[level],"event":name});
-    let trace = config.level == 5;
-    let mut value = if trace {
-        data.clone()
+    // TRACE opts into conversation content. Diagnostics, including server
+    // banners and free-form errors, always use the same restricted summary.
+    let trace = config.level == 5
+        && matches!(
+            name,
+            "history"
+                | "request"
+                | "response"
+                | "message.delta"
+                | "reasoning.delta"
+                | "tool.requested"
+                | "tool.result"
+                | "tool.decided"
+                | "tools.selected"
+                | "question.requested"
+                | "question.answered"
+        );
+    record["data"] = if trace {
+        let mut value = data.clone();
+        sanitize_credentials(&mut value);
+        value
     } else {
         summary(data, data.get("payload").unwrap_or(data))
     };
-    if trace {
-        sanitize_credentials(&mut value);
-    }
-    record["data"] = value;
     let line = serde_json::to_string(&record)?;
     if line.len() < config.bytes {
         return append(&folder, config, line.as_bytes());
@@ -390,14 +416,7 @@ pub fn event(dir: &Path, config: &Value, name: &str, data: &Value) -> Result<(),
     if level > config.level {
         return Ok(());
     }
-    write(
-        dir,
-        config,
-        if config.level == 5 { raw } else { kind },
-        data,
-        level,
-    )
-    .map_err(|e| e.to_string())
+    write(dir, config, kind, data, level).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -470,7 +489,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let data = json!({"seq":7,"session_id":"chat-id","run_id":"turn-id",
             "messages":[{"role":"system","content":"private prompt"},{"role":"tool","content":"private output"}],
-            "headers":{"Authorization":"Bearer secret","X-Api-Key":"secret"}});
+            "headers":{"Authorization":"Bearer secret","X-Api-Key":"secret"},
+            "nested":[{"private_token":"secret","token":"secret","ApiKey":"secret"}]});
         event(d.path(), &cfg("trace", 5), "request", &data).unwrap();
         let path = folder(d.path()).unwrap();
         let file = path.join(filename(0));

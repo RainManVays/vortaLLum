@@ -61,10 +61,9 @@ fn engine_error(data: &Value, code: u16) -> String {
         }
         _ => "engine_error",
     };
-    format!(
-        "{kind} (HTTP {code}): {}",
-        msg.chars().take(400).collect::<String>()
-    )
+    // Error bodies may reflect request headers. Keep the classification
+    // and transport status, and never forward the server's text to history.
+    format!("{kind}: HTTP {code}")
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -143,10 +142,25 @@ fn check_config(cfg: &Value) -> Result<()> {
             && !cfg["rejected"].as_object().is_some_and(|o| o.is_empty()))
         || cfg["error"].as_str().is_some_and(|s| !s.is_empty())
     {
-        return Err(format!(
-            "invalid_config: {} {}",
-            cfg["error"], cfg["rejected"]
-        ));
+        // Only report known setting names. Both the rejection reasons and
+        // arbitrary keys are server-provided strings.
+        let fields = [
+            "model",
+            "threads",
+            "ctx-size",
+            "moe-stream",
+            "gpu-layers",
+            "device-cache-mb",
+            "cache-mb",
+            "overlap",
+        ]
+        .into_iter()
+        .filter(|k| cfg["rejected"].get(*k).is_some())
+        .collect::<Vec<_>>();
+        if fields.is_empty() {
+            return Err("invalid_config: server rejected configuration".into());
+        }
+        return Err(format!("invalid_config: rejected {}", fields.join(", ")));
     }
     Ok(())
 }
@@ -168,7 +182,7 @@ fn bigmoe_ready(data: &Value, path: &Value) -> Result<bool> {
     match data["state"].as_str() {
         Some("loading" | "planning") => return Ok(false),
         Some("ready") => (),
-        _ => return Err(format!("load_failed: {}", data["error"])),
+        _ => return Err("load_failed: unexpected server state".into()),
     }
     // The OpenAI model field is ignored by this server. Validate the session,
     // including before each follow-up request after an approval.
@@ -400,7 +414,7 @@ impl Session {
             if data["model_alias"] != p["preset"] || data["model_path"] != p["model"] {
                 return Err("wrong_model".into());
             }
-            self.details["version"] = data["build_info"].clone();
+            self.details["version"] = api.version(&data["build_info"]);
             self.details["n_ctx"] = data["default_generation_settings"]["n_ctx"].clone();
         } else {
             let data = api.json("GET /api/info", Value::Null, cancel)?;
@@ -409,7 +423,7 @@ impl Session {
                 return Ok(false);
             }
             self.details["streaming"] = json!(data["model"]["streaming"].as_bool());
-            self.details["version"] = data["version"].clone();
+            self.details["version"] = api.version(&data["version"]);
             self.details["n_ctx"] = data["model"]["n_ctx"].clone();
             expert_mode(p, &self.details["streaming"])?;
         }
@@ -697,6 +711,28 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t18_server_diagnostics_do_not_echo_credentials() {
+        let api = http::Api {
+            pid: 0,
+            port: 0,
+            key: "synthetic-credential".to_owned(),
+        };
+        let diagnostic = format!("Authorization: Bearer {}", api.key);
+        assert!(api.version(&json!(diagnostic)).is_null());
+        assert_eq!(api.version(&json!("b13017")), "b13017");
+        let data = json!({"error":{"message":diagnostic},"rejected":{"threads":diagnostic, (diagnostic.clone()):"bad"}});
+        assert_eq!(engine_error(&data, 401), "unauthorized: HTTP 401");
+        assert_eq!(
+            check_config(&data).unwrap_err(),
+            "invalid_config: rejected threads"
+        );
+        assert_eq!(
+            bigmoe_ready(&data, &Value::Null).unwrap_err(),
+            "load_failed: unexpected server state"
+        );
+    }
 
     #[test]
     fn failed_launch_has_no_ready_state_and_can_retry() {
