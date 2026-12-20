@@ -99,6 +99,7 @@ checks: try {
       gpu_id: null,
       temperature: 0.7,
       max_tokens: 1024,
+      round_limit: 24,
       agent: false,
       workspace: null,
       locale: 'system',
@@ -106,6 +107,8 @@ checks: try {
       chat_font_size: 15,
       ui_font_size: 14,
       models_root: '/models',
+      vision_mode: 'always',
+      projector_file: '',
       system: '',
       policy: 'ask_each',
       thinking: false,
@@ -135,6 +138,14 @@ checks: try {
       available: true,
       parts: 1,
     }))
+    if (location.search === '?vision') {
+      settings.preset = 'qwen4-35b-a3b-q6'
+      Object.assign(models[0], {
+        id: settings.preset, name: settings.preset, path: '/models/Qwen4/Qwen4-35B-A3B-Q6.gguf', projector: true,
+        projectors: ['F16','BF16'].map((type) => ({file: 'Qwen4/mmproj-' + type + '.gguf', bytes: 899283200})),
+      })
+    }
+    if (location.search === '?vision') models.push({ ...models[0], id: 'alternate-profile' })
     const { agent, preset, workspace, policy, ...common } = settings
     let profiles = { common, prompts: [], overrides: {}, revision: 0 }
     const chat = {
@@ -396,7 +407,12 @@ checks: try {
             })
             return { tools, sandbox: true }
           }
+          case 'check_workspace':
+            if (args.workspace === '/missing') throw Error('invalid_workspace')
+            return null
           case 'scan_models':
+            if (args.root === '/missing') throw Error('models_root: unavailable')
+            if (args.root === '/empty') return []
             return models
           case 'list_chats':
             return structuredClone([chat])
@@ -486,7 +502,7 @@ checks: try {
                 name: path.split('/').at(-1),
                 bytes: 500,
                 hash: 'test-' + path,
-                mime: path.endsWith('.png') ? 'image/png' : 'text/plain',
+                mime: path.endsWith('.png') ? 'image/png' : path.endsWith('.mkv') ? 'video/frames' : 'text/plain',
                 from_folder,
               })
             }
@@ -504,6 +520,12 @@ checks: try {
             if (args.id !== chat.id || args.files.length > 16) throw Error('wrong attachments')
             for (const file of args.files) {
               if (file.hash !== 'test-' + file.path) throw Error('stale preview')
+              if (file.mime === 'video/frames') {
+                window.frameTimes = file.frames_ms
+                for (const ms of file.frames_ms)
+                  chat.attachments.push({ id: 'a' + ++attachmentId, name: ms + '.jpg', bytes: 500, mime: 'image/jpeg' })
+                continue
+              }
               const { name, bytes, mime } = file
               chat.attachments.push({ id: 'a' + ++attachmentId, name, bytes, mime })
             }
@@ -513,8 +535,15 @@ checks: try {
               throw Error('wrong attachment')
             chat.attachments = chat.attachments.filter((a) => a.id !== args.attachment_id)
             return structuredClone(chat.attachments)
+          case 'load_model': {
+            if (location.search !== '?vision') throw Error('unexpected load')
+            const run_id = 'load-' + profiles.revision
+            Object.assign(status, { state: 'ready', preset: settings.preset, engine: settings.engine, vision: args.settings.vision_mode !== 'off' })
+            setTimeout(() => { send(0, run_id); send(6, run_id) }, 30)
+            return { run_id }
+          }
           case 'send_message':
-            if (chat.attachments.some((a) => a.mime.startsWith('image/'))) throw Error('vision blocked')
+            if (location.search !== '?vision' && chat.attachments.some((a) => a.mime.startsWith('image/'))) throw Error('vision blocked')
             if (
               chat.attachments.length &&
               JSON.stringify(args.attachment_ids) !== JSON.stringify(chat.attachments.map((a) => a.id))
@@ -590,14 +619,21 @@ checks: try {
             }
             if (args.text === 'Test question') {
               window.stream({
+                payload: { ...events[1], run_id: args.run_id, kind: 'agent.round', payload: {round: 8, limit: 36} },
+              })
+              window.stream({
                 payload: {
-                  ...events[1],
+                  ...events[2],
                   run_id: args.run_id,
                   kind: 'question.requested',
                   payload: { call_id: 'test', question: 'Which file?', options: ['README', 'SPEC'] },
                 },
               })
               return { run_id: args.run_id }
+            }
+            if (args.text === 'Review host') {
+              send(1, args.run_id, { name:'run_bash', arguments:{command:'rm report.tmp'}, risk:'destructive', host:true, workspace:'/tmp/notes' })
+              return {run_id:args.run_id}
             }
             if (args.text === 'Test Bash') {
               send(1, args.run_id, { name: 'run_bash', arguments: { command: 'pwd' }, workspace: '/tmp/notes' })
@@ -613,7 +649,7 @@ checks: try {
             if (args.call_id !== 'test' || args.answer !== 'SPEC') throw Error('wrong answer')
             window.stream({
               payload: {
-                ...events[2],
+                ...events[3],
                 run_id: args.run_id,
                 kind: 'question.answered',
                 payload: { call_id: 'test', answer: args.answer },
@@ -686,7 +722,7 @@ checks: try {
     }
     await page.setViewportSize({ width: 1180, height: 760 })
   }
-  if (['chat', 'profile', 'shell', 'access'].includes(process.env.UI_UX)) {
+  if (['chat', 'profile', 'shell', 'access', 'settings'].includes(process.env.UI_UX)) {
     const { default: check } = await import(`./check-${process.env.UI_UX}-ux.mjs`)
     await page.goto('https://ui.local/')
     await page.locator('.composer textarea').waitFor()
@@ -703,6 +739,67 @@ checks: try {
     assert.deepEqual(errors, [])
     break checks
   }
+  await page.goto('https://ui.local/?vision')
+  await click('Настройки')
+  await click('Папка моделей')
+  await page.locator('.vision-list .projector summary').first().click()
+  const visionPicker = page.locator('.vision-list .projector').first()
+  assert.equal(await visionPicker.locator('select').first().inputValue(), 'always')
+  await visionPicker.locator('select').last().selectOption('Qwen4/mmproj-BF16.gguf')
+  await capture('projector')
+  await checkWidths('projector')
+  await click('Сохранить')
+  await page.locator('.composer textarea').fill('Опиши')
+  assert.deepEqual(await page.evaluate(() => window.savedProfiles.overrides['qwen4-35b-a3b-q6']), {
+    projector_file: 'Qwen4/mmproj-BF16.gguf',
+  })
+  await page.evaluate(() => window.dropFiles(['/tmp/1.png', '/tmp/2.mkv']))
+  const times = page.locator('.frame-picker input')
+  await times.fill('0 5 5')
+  assert.ok(await page.getByRole('button', { name: 'Извлечь и прикрепить' }).isDisabled())
+  await times.fill('0 1.25')
+  await capture('video-frames')
+  await click('Извлечь и прикрепить')
+  assert.deepEqual(await page.evaluate(() => window.frameTimes), [0,1250])
+  await click('Действия с диалогом')
+  await page.getByText('Для всех чатов с этой моделью.', {exact: true}).waitFor()
+  await click('Отключить зрение')
+  await page.locator('.vision').getByText(/Зрение отключено/).waitFor()
+  assert.equal(await page.locator('.composer textarea').inputValue(), 'Опиши')
+  assert.equal(await page.evaluate(() => window.ipcCalls.filter((x) => x.op === 'load_model').length), 0)
+  assert.deepEqual(await page.evaluate(() => window.savedProfiles.overrides), {
+    'qwen4-35b-a3b-q6': { vision_mode: 'off', projector_file: 'Qwen4/mmproj-BF16.gguf' },
+    'alternate-profile': { vision_mode: 'off' },
+  })
+  await page.evaluate(() => Object.assign(window.mockStatus, {state:'ready', engine:'native', preset:'qwen4-35b-a3b-q6', vision:false}))
+  await page.locator('.status').getByText(/Загружена/).first().waitFor()
+  for (const [label, enabled] of [['Включить зрение',true],['Отключить зрение',false],['Включить зрение',true]]) {
+    await click('Действия с диалогом')
+    await page.getByText(/Модель перезагрузится/).waitFor()
+    if (!enabled) await capture('vision-action')
+    await click(label)
+    await page.waitForFunction((v) => window.mockStatus.vision === v, enabled)
+    await page.locator('.composer textarea:not([disabled])').waitFor()
+    await page.waitForFunction(() => !document.querySelector('.composer button[aria-label="Остановить"]'))
+  }
+  assert.equal(await page.evaluate(() => window.ipcCalls.filter((x) => x.op === 'load_model').length), 3)
+  assert.deepEqual(await page.evaluate(() => window.savedProfiles.overrides), {
+    'qwen4-35b-a3b-q6': {projector_file:'Qwen4/mmproj-BF16.gguf'},
+  })
+  assert.equal(await page.locator('.composer textarea').inputValue(), 'Опиши')
+  await click('Отправить')
+  await page.waitForFunction(() => window.sent)
+  assert.deepEqual(await page.evaluate(() => window.sent), ['1.png','0.jpg','1250.jpg'])
+  assert.deepEqual(errors, [])
+  assert.deepEqual(externalRequests, [])
+  console.log('Passed projector selection, toggle across profiles, reload count, draft preservation, frame timestamps and image send')
+  if (process.env.UI_UX === 'vision') break checks
+  const { default: comparison } = await import('./check-comparison.mjs')
+  await page.goto('https://ui.local/')
+  await comparison(page, capture)
+  assert.deepEqual(errors, [])
+  assert.deepEqual(externalRequests, [])
+  if (process.env.UI_UX === 'comparison') break checks
   await page.goto('https://ui.local/?setup')
   const wizard = page.getByRole('dialog', { name: 'Первый запуск' })
   await wizard.waitFor()
@@ -814,19 +911,19 @@ checks: try {
   const temp = field('Температура')
   const preset = page.getByRole('combobox', { name: 'Модель', exact: true })
   assert.equal(await ctx.inputValue(), '32768')
-  await click('Общие')
+  await click('Значения по умолчанию')
   assert.equal(await ctx.inputValue(), '8192')
   await ctx.fill('4096')
   await temp.fill('0.2')
-  await click('Для модели')
+  await click('Профиль модели')
   assert.equal(await ctx.inputValue(), '32768')
   assert.equal(await temp.inputValue(), '0.2')
   await ctx.fill('8192')
-  await page.locator('.plan summary').click()
+  await page.locator('footer .review').click()
   const planned = await page.locator('.plan').innerText()
   assert.match(planned, /Размер контекста/)
   assert.match(planned, /Температура/)
-  await page.locator('.plan summary').click()
+  await page.keyboard.press('Escape')
   await capture('context')
   await checkWidths('context')
   await preset.selectOption('qwen3.5-0.8b-q8')
@@ -835,7 +932,7 @@ checks: try {
   assert.equal(await page.getByRole('button', { name: '64K', exact: true }).isDisabled(), true)
   await ctx.fill('40960')
   assert.equal(await page.getByRole('button', { name: 'Сохранить', exact: true }).isDisabled(), true)
-  await click('Сбросить · Размер контекста')
+  await click('Вернуть размер контекста')
   assert.equal(await ctx.inputValue(), '16384')
   await preset.selectOption('qwen3.5-14b-a3b-reap-q4')
   assert.equal(await ctx.inputValue(), '4096')
@@ -846,15 +943,15 @@ checks: try {
   assert.equal(await ramLimit.inputValue(), '')
   await ramLimit.fill('4096')
   await capture('ram-limit')
-  await click('Общие')
+  await click('Значения по умолчанию')
   assert.equal(await ramLimit.inputValue(), '')
-  await click('Для модели')
+  await click('Профиль модели')
   assert.equal(await ramLimit.inputValue(), '4096')
-  await click('Промпты')
+  await click('Инструкции и промпты')
   const instruction = page.getByRole('textbox', { name: 'Системная инструкция' })
   await instruction.fill('Сохраняй форматирование')
   await page.getByRole('textbox', { name: 'Имя промпта' }).fill('Редактор')
-  await click('Сохранить в библиотеку')
+  await click('Добавить в библиотеку')
   await instruction.fill('Пиши кратко')
   await click('Записать из профиля')
   await click('Заменить текст')
@@ -865,7 +962,10 @@ checks: try {
   assert.equal(await instruction.inputValue(), 'Пиши кратко')
   await capture('prompts')
   await checkWidths('prompts')
-  await click('Агент и доступ')
+  await click('Права и инструменты')
+  const roundLimit = page.getByRole('spinbutton', { name: 'Лимит раундов' })
+  assert.equal(await roundLimit.inputValue(), '24')
+  await roundLimit.fill('36')
   const agentSwitch = page.getByRole('checkbox', { name: 'Агент в этом чате' })
   const toolSummary = page.locator('.summary').getByText(/Доступно для запроса/)
   await toolSummary.filter({ hasText: /0 \/ 15/ }).waitFor()
@@ -913,6 +1013,8 @@ checks: try {
   const own = profiles.overrides['qwen2.5-1.5b-instruct-q8']
   assert.equal(own.context, 8192)
   assert.equal(own.ram_limit_mib, 4096)
+  assert.equal(own.round_limit, 36)
+  assert.equal(profiles.common.round_limit, 24)
   assert.equal(own.system, 'Пиши кратко')
   assert.equal(own.tools.includes('glob'), false)
   assert.equal(own.tools.includes('web_search'), true)
@@ -923,10 +1025,11 @@ checks: try {
   assert.deepEqual(Object.keys(profiles.overrides), ['qwen2.5-1.5b-instruct-q8'])
   await click('Настройки')
   await ctx.fill('2048')
-  await click('Отмена')
+  await click('Отменить все изменения')
+  await click('Отбросить изменения')
   await click('Настройки')
   assert.equal(await ctx.inputValue(), '8192')
-  await click('Отмена')
+  await click('Вернуться в чат')
   const composer = page.getByRole('textbox', { name: 'Сообщение' })
   const picker = page.locator('#chat-skills')
   await composer.fill('/')
@@ -959,7 +1062,7 @@ checks: try {
   await composer.fill('')
   await click('Промпты')
   assert.equal(await instruction.inputValue(), 'Пиши кратко')
-  await click('Отмена')
+  await click('Вернуться в чат')
   await click('Настройки')
   await preset.selectOption('qwen3.5-0.8b-q8')
   await temp.fill('0.45')
@@ -1001,19 +1104,19 @@ checks: try {
   assert.deepEqual(
     (await page.locator('.profile aside button').allInnerTexts()).map((s) => s.trim()),
     [
+      'Язык и оформление',
+      'О приложении',
       'Контекст и ответ',
-      'Промпты',
+      'Инструкции и промпты',
       'Папка моделей',
       'Движок и память',
-      'Агент и доступ',
+      'Права и инструменты',
       'Скиллы',
-      'Внешний вид',
       'Диагностика',
       'Журналы',
-      'О приложении',
     ],
   )
-  await click('Отмена')
+  await click('Вернуться в чат')
   const font = (selector) =>
     page
       .locator(selector)
@@ -1023,7 +1126,7 @@ checks: try {
   const uiSize = page.getByRole('slider', { name: 'Шрифт интерфейса', exact: true })
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   await click('Настройки')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await chatSize.press('End')
   assert.equal(await font('.sample div'), '26px')
   assert.equal(await font('body'), '14px')
@@ -1074,20 +1177,20 @@ checks: try {
   await page.waitForFunction(() => window.diagnosticReport)
   assert.equal(await page.evaluate(() => window.diagnosticReport), reportPreview)
   if (await reportDialog.isVisible()) await page.keyboard.press('Escape')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await chatSize.press('ArrowRight')
   await uiSize.press('ArrowRight')
   await capture('appearance')
   await click('vortaLLum')
   await page
-    .getByRole('dialog', { name: 'Несохранённые изменения' })
+    .getByRole('dialog', { name: 'Сохранить изменения?' })
     .getByRole('button', { name: 'Сохранить', exact: true })
     .click()
   await composer.waitFor()
   assert.equal(await font('body'), '15px')
   assert.equal(await font('.composer textarea'), '16px')
   await click('Настройки')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await click('Сбросить · Шрифт чата · 15 px')
   await click('Сбросить · Шрифт интерфейса · 14 px')
   await click('Сохранить')
@@ -1128,9 +1231,10 @@ checks: try {
   assert.equal(await page.locator('.composer li').count(), 1)
   await page.evaluate(() => window.dropFiles(['/tmp/схема.png']))
   await preview.getByRole('checkbox').waitFor()
+  await preview.getByText(/изображения только в черновике/).waitFor()
   await preview.getByRole('checkbox').check()
   await click('Сохранить в черновике')
-  await page.locator('.vision').waitFor()
+  await page.locator('.vision').getByText(/передаёт модели только текст/).waitFor()
   assert.ok(await page.getByRole('button', { name: 'Отправить' }).isDisabled())
   await composer.press('Enter')
   assert.equal(await page.evaluate(() => window.sent), undefined)
@@ -1169,7 +1273,7 @@ checks: try {
   await page.mouse.click(10, 180)
   await page.getByRole('dialog', { name: 'Права агента' }).waitFor({ state: 'hidden' })
   await access('Ask').click()
-  await selectMode('Approve')
+  await selectMode('Approve for me')
   await access('Approve').click()
   await selectMode('Full access')
   await click('Отмена')
@@ -1180,7 +1284,7 @@ checks: try {
   await access('Full access').click()
   await page.keyboard.press('Escape')
   await access('Full access').click()
-  await selectMode('Ask')
+  await selectMode('Ask for approval')
   await access('Ask').waitFor()
   await click('Прочитать файл')
   await click('Заменить текст')
@@ -1195,12 +1299,12 @@ checks: try {
   await page.locator('.tool.pending .save-grant').click()
   await page.getByText('В файле 42.').waitFor()
   await click('Настройки')
-  await click('Агент и доступ')
+  await click('Права и инструменты')
   await page.getByText('read_file · 1', { exact: true }).waitFor()
   await click('Отозвать')
   await page.getByText('Постоянные разрешения в этом чате').waitFor({ state: 'hidden' })
   assert.deepEqual(await page.evaluate(() => window.grants), [])
-  await click('Отмена')
+  await click('Вернуться в чат')
   assert.deepEqual(await page.evaluate(() => window.sent), ['1.txt', 'я test.txt', 'данные 2.txt'])
   assert.equal(await page.locator('.composer li').count(), 0)
   assert.equal(await page.locator('.thread .user li').count(), 3)
@@ -1237,7 +1341,7 @@ checks: try {
   await page.keyboard.press('F1')
   await page.locator('dialog[open]').waitFor()
   await page.keyboard.press('Escape')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await click('Тёмная')
   await click('English')
   await capture('settings')
@@ -1255,6 +1359,7 @@ checks: try {
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Test question')
   await click('Send')
   await click('SPEC')
+  await page.getByText('Round 8/36', { exact: true }).waitFor()
   await capture('question')
   await click('Answer')
   await page.getByText('Question answered').waitFor()
@@ -1294,7 +1399,8 @@ checks: try {
   await click('Остановить')
   await click('Вернуть черновик')
   assert.equal(await ctx.inputValue(), '4096')
-  await click('Отмена')
+  await click('Отменить все изменения')
+  await click('Отбросить изменения')
   assert.equal(await page.evaluate(() => window.savedProfiles.revision), 1)
   await sendExample()
   for (const [n, warning] of [
@@ -1462,7 +1568,7 @@ checks: try {
   await cards.nth(1).click()
   await excerpt.waitFor()
   await click('Настройки')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await click('English')
   await click('Save')
   await cards.getByText('File not found').waitFor()
@@ -1495,7 +1601,7 @@ checks: try {
     .getByText(/отклонил подгрузку экспертов/)
     .waitFor()
   await click('Настройки')
-  await click('Внешний вид')
+  await click('Язык и оформление')
   await click('English')
   await click('Save')
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('streaming_unconfirmed')

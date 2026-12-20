@@ -162,12 +162,15 @@ fn incomplete_groups_stay_out_of_context() {
             &mut |_, _| {},
             &mut |_| panic!(),
             Some(&mut |body, _| {
+                let messages = body["messages"].as_array().unwrap();
+                assert_eq!(messages[0]["role"], "system");
                 assert_eq!(
-                    body["messages"],
-                    json!([
-            {"role":"user","content":"old question"},
-            {"role":"assistant","content":"old answer"},
-            {"role":"user","content":"new question"}])
+                    &messages[1..],
+                    &[
+                        json!({"role":"user","content":"old question"}),
+                        json!({"role":"assistant","content":"old answer"}),
+                        json!({"role":"user","content":"new question"}),
+                    ]
                 );
                 Ok(json!({"role":"assistant","content":"new answer"}))
             }),

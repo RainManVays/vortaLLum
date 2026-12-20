@@ -411,6 +411,50 @@ fn no_file_io_through_plain_chat_or_concurrent_turn() {
 }
 
 #[test]
+fn round_limit_counts_model_requests_including_the_final_answer() {
+    for limit in [1, 2] {
+        let (dir, db, mut request) = setup();
+        request["workspace"] = json!(dir.path());
+        request["report_rounds"] = json!(true);
+        request["settings"]["round_limit"] = json!(limit);
+        let mut rounds = vec![];
+        let mut turns = 0;
+        let mut tools = 0;
+        let result = db.run(
+            request,
+            &AtomicBool::new(false),
+            &mut |event, data| match event {
+                "agent.round" => rounds.push(data),
+                "tool.result" => tools += 1,
+                _ => (),
+            },
+            &mut |_| true,
+            Some(&mut |_, _| {
+                turns += 1;
+                if turns == 1 {
+                    Ok(json!({"tool_calls":[
+                        call("a", "directory_tree", json!({"path":"."})),
+                        call("b", "read_file", json!({"path":"missing.txt"}))
+                    ]}))
+                } else {
+                    Ok(json!({"content":"done"}))
+                }
+            }),
+        );
+        assert_eq!(turns, limit);
+        assert_eq!(tools, 2);
+        assert_eq!(rounds.len(), limit);
+        assert_eq!(rounds[0], json!({"round":1,"limit":limit}));
+        if limit == 1 {
+            assert_eq!(result.unwrap_err(), "round_limit");
+        } else {
+            result.unwrap();
+            assert_eq!(rounds[1], json!({"round":2,"limit":2}));
+        }
+    }
+}
+
+#[test]
 fn usage_snapshots_survive_reopen_and_count_each_inference_once() {
     let (dir, db, mut request) = setup();
     request["workspace"] = json!(dir.path());

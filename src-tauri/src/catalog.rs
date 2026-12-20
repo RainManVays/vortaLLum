@@ -10,6 +10,8 @@ pub fn defaults(root: &Path) -> Value {
     let dir = metadata(root)["root"].as_str().unwrap_or("").to_string();
     json!({"engine":"native","preset":"qwen2.5-1.5b-instruct-q8","mode":"cpu",
     "vram_target_mib":10240,"reserve_mib":384,"ram_limit_mib":null,"threads":crate::hardware::logical_cpus(),"threads_auto":true,"gpu_id":null,
+    "vision_mode":"always","projector_file":"",
+    "round_limit":vortallum_agent::DEFAULT_ROUND_LIMIT,
     "tools":vortallum_agent::default_tool_names(),"top_p":null,"top_k":null,"min_p":null,
     "presence_penalty":null,"repeat_penalty":null,"seed":null,
     "chat_font_size":15,"ui_font_size":14,
@@ -26,12 +28,26 @@ fn metadata(root: &Path) -> Value {
 }
 
 pub fn validate(s: &Value) -> Result<(), String> {
+    if s.get("vision_mode")
+        .is_some_and(|v| !matches!(v.as_str(), Some("always" | "off")))
+        || s.get("projector_file").is_some_and(|v| {
+            v.as_str().is_none_or(|f| {
+                f.len() > 4096
+                    || f.chars().any(char::is_control)
+                    || Path::new(f)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            })
+        })
+    {
+        return Err("invalid_config: projector".into());
+    }
     for (field, options) in [
         ("engine", &["demo", "native", "bigmoe"][..]),
         ("mode", &["cpu", "hybrid", "auto"]),
         ("locale", &["system", "ru", "en"]),
         ("theme", &["system", "light", "dark"]),
-        ("policy", &["ask_each", "read", "approve", "full"]),
+        ("policy", &["ask_each", "read", "approve", "full", "host"]),
     ] {
         if !options.iter().any(|v| s[field] == *v) {
             return Err(format!("invalid_config: {field}"));
@@ -68,6 +84,7 @@ pub fn validate(s: &Value) -> Result<(), String> {
     }
     let ctx = num("context", 512, 262144)?;
     num("max_tokens", 1, ctx - 1)?;
+    vortallum_agent::round_limit(s)?;
     num("idle_seconds", 0, 86400)?;
     num("threads", 1, crate::hardware::logical_cpus() as u64)?;
     if s.get("threads_auto").is_some_and(|v| !v.is_boolean())
@@ -181,14 +198,18 @@ fn gguf(path: &Path, base: &Path) -> Option<u64> {
     Some(f.metadata().ok()?.len())
 }
 
-fn collect(dir: &Path, depth: u8, limit: &mut usize, out: &mut Vec<PathBuf>) {
+fn collect(
+    dir: &Path,
+    depth: u8,
+    limit: &mut usize,
+    out: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
     if depth == 0 {
-        return;
+        return Ok(());
     }
-    let Ok(items) = fs::read_dir(dir) else { return };
-    for item in items.flatten() {
+    for item in fs::read_dir(dir)?.flatten() {
         if *limit == 0 {
-            return;
+            return Ok(());
         }
         *limit -= 1;
         let name = item.file_name();
@@ -208,27 +229,22 @@ fn collect(dir: &Path, depth: u8, limit: &mut usize, out: &mut Vec<PathBuf>) {
             ) && !name.starts_with("llama_cpp_")
                 && !name.starts_with("cuda-")
             {
-                collect(&item.path(), depth - 1, limit, out)
+                // Skip unreadable subfolders, but report failure to open the chosen root.
+                let _ = collect(&item.path(), depth - 1, limit, out);
             }
         } else if kind.is_file()
             && name.ends_with(".gguf")
-            && ![
-                "mmproj",
-                "projector",
-                "adapter",
-                "ggml-vocab",
-                "lora",
-                "mtp-",
-            ]
-            .iter()
-            .any(|x| name.contains(x))
+            && !["adapter", "ggml-vocab", "lora", "mtp-"]
+                .iter()
+                .any(|x| name.contains(x))
         {
             out.push(item.path());
         }
     }
+    Ok(())
 }
 
-fn parts(p: &Path) -> Option<Vec<PathBuf>> {
+pub(crate) fn parts(p: &Path) -> Option<Vec<PathBuf>> {
     let stem = p.file_stem()?.to_str()?;
     if let Some((head, count)) = stem.rsplit_once("-of-") {
         if let Some((name, index)) = head.rsplit_once('-') {
@@ -283,15 +299,38 @@ pub fn scan(root: &Path, dir: &str) -> Result<Vec<Value>, String> {
             row["recommended"] = recommendation(preset);
             row["context_train"] = model["context_train"].clone();
             row["context"] = preset["context"].clone();
-            row["projector"] = json!(model["projector"]["path"]
-                .as_str()
-                .is_some_and(|v| base.join(v).is_file()));
+            // The original catalog predates separate projector discovery.
+            // These source models also publish vision weights.
+            row["vision_capable"] = json!(
+                model["projector"].is_object()
+                    || matches!(
+                        model["id"].as_str(),
+                        Some(
+                            "qwen4-35b-a3b-q6"
+                                | "qwen3.6-27b-q4"
+                                | "qwen3.5-2b-q8"
+                                | "qwen3.5-0.8b-q8"
+                                | "ministral-3-14b-instruct-q8"
+                        )
+                    )
+            );
+            row["bundled_projector"] = model["projector"].clone();
             rows.insert(id.to_owned(), row);
         }
     }
     let mut extra = vec![];
-    collect(&base, 6, &mut 20000, &mut extra);
+    collect(&base, 6, &mut 20000, &mut extra).map_err(|e| format!("models_root: {e}"))?;
+    let mut projectors = Vec::new();
     for p in extra {
+        let lower = p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if lower.contains("mmproj") || lower.contains("projector") {
+            projectors.push(p);
+            continue;
+        }
         if known.contains(&p) {
             continue;
         }
@@ -305,7 +344,9 @@ pub fn scan(root: &Path, dir: &str) -> Result<Vec<Value>, String> {
         entry["name"] = json!(p.file_stem().unwrap().to_string_lossy());
         rows.insert(id, entry);
     }
-    Ok(rows.into_values().collect())
+    let mut rows: Vec<_> = rows.into_values().collect();
+    crate::vision::discover(&base, &mut rows, &projectors);
+    Ok(rows)
 }
 
 fn row(base: &Path, id: &str, files: &[(PathBuf, Option<u64>)]) -> Value {
@@ -361,6 +402,16 @@ pub fn profile(root: &Path, s: &Value, custom: Option<PathBuf>) -> Result<Value,
         return Err(format!("runtime_missing: {}", server.display()));
     }
     let mut result = json!({"model":entry["path"],"server":server,"template":null});
+    if let Some(choice) = crate::vision::chosen(&entry, s) {
+        let dir = Path::new(s["models_root"].as_str().unwrap())
+            .canonicalize()
+            .map_err(|_| "models_root")?;
+        let file = dir.join(choice["file"].as_str().unwrap());
+        if file.canonicalize().ok().as_ref() != Some(&file) {
+            return Err("invalid_projector".into());
+        }
+        result["mmproj"] = json!(file);
+    }
     for k in [
         "engine",
         "preset",

@@ -1,4 +1,28 @@
 {
+  "vision_mode": {
+    "impact": "reload",
+    "label": ["Загрузка проектора", "Projector loading"],
+    "summary": ["Проектор позволяет модели видеть изображения и кадры видео.", "A projector lets the model see images and video frames."],
+    "effect": ["Проектор загружается с моделью. В llama.cpp он занимает RAM, обработку выполняет CPU. В меню «⋯» у названия чата можно переключить зрение для всех диалогов с этой моделью. Это перезапустит загруженную модель и сбросит кэш. BigMoeOnEdge может загрузить проектор автоматически.", "The projector loads with the model. In llama.cpp it uses RAM and runs on the CPU. Toggle vision for all chats with this model from the ⋯ menu next to the chat title. This restarts the loaded model and clears its cache. BigMoeOnEdge may load a projector automatically."]
+  },
+  "projector_file": {
+    "impact": "reload",
+    "label": ["Файл проектора", "Projector file"],
+    "summary": ["Выберите файл mmproj для этой модели. Автовыбор учитывает каталог и заголовки GGUF.", "Choose an mmproj for this model. Automatic selection checks the catalog and GGUF headers."],
+    "effect": ["Один проектор подходит нескольким квантованиям одной модели. Размер файла даёт ориентир по расходу памяти. Движок проверит поддержку при загрузке.", "A projector can serve several quantizations of the same model. File size approximates memory cost. The engine verifies support at load time."]
+  },
+  "round_limit": {
+    "impact": "next",
+    "label": ["Лимит раундов", "Round limit"],
+    "summary": [
+      "Один раунд — одно обращение к модели. Итоговый ответ тоже занимает раунд.",
+      "Each request to the model counts as one round, including the final reply."
+    ],
+    "effect": [
+      "От 1 до 128, по умолчанию 24. При достижении лимита агент завершает запрошенные действия и останавливается. Больший лимит позволяет выполнить больше шагов и может увеличить время работы.",
+      "Choose 1 to 128, default 24. At the limit the agent finishes requested actions and stops. A higher limit allows more steps and can increase runtime."
+    ]
+  },
   "ram_limit_mib": {
     "impact": "reload",
     "label": ["Лимит RAM сервера", "Server RAM limit"],
@@ -78,12 +102,12 @@
       "Interpreter"
     ],
     "summary": [
-      "Среда запуска фиксированного кода в песочнице.",
-      "Runner for fixed code in a sandbox."
+      "Интерпретатор для фиксированного кода.",
+      "Interpreter for the fixed code."
     ],
     "effect": [
-      "Выберите Bash для команд оболочки или Python 3 для программы на Python. Понадобятся Bubblewrap, prlimit и выбранный интерпретатор.",
-      "Choose Bash for shell commands or Python 3 for Python programs. Bubblewrap, prlimit and the selected interpreter must be available."
+      "Выберите Bash для команд оболочки или Python 3 для программы на Python. В Full access код выполняется с правами пользователя. Для песочницы дополнительно нужны Bubblewrap и prlimit.",
+      "Choose Bash for shell commands or Python 3 for Python programs. Full access runs code as your user. The sandbox also requires Bubblewrap and prlimit."
     ]
   },
   "tool.code": {
@@ -97,8 +121,8 @@
       "Fixed source of up to 16 KiB UTF-8. The model may request execution without parameters."
     ],
     "effect": [
-      "Код читает всю папку проекта, включая скрытые файлы. Модель получит вывод. Пример для Bash — nproc.",
-      "Code can read the entire project folder, including hidden files. The model receives output. Bash example — nproc."
+      "В песочнице код читает всю папку проекта, включая скрытые файлы. В Full access ему доступны личные файлы и сеть. Модель получит вывод. Пример для Bash — nproc.",
+      "Sandboxed code can read the entire project folder, including hidden files. Full access includes personal files and the network. The model receives output. Bash example — nproc."
     ]
   },
   "tool.search": {

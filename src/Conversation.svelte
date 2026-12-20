@@ -80,6 +80,8 @@
     history,
     settings,
     models,
+    vision,
+    toggleVision,
   }: {
     t: T
     visible: boolean
@@ -111,6 +113,8 @@
     history: () => void
     settings: (key: string) => void
     models: () => void
+    vision: boolean
+    toggleVision?: () => Promise<void>
   } = $props()
   let feed: HTMLDivElement
   let editor: HTMLTextAreaElement
@@ -132,7 +136,8 @@
   let images = $derived(files.filter((file) => file.mime.startsWith('image/')))
   let hasImages = $derived(images.length > 0)
   let bytes = $derived(files.reduce((sum, file) => sum + file.bytes, 0))
-  let blocked = $derived(busy || attaching || hasImages)
+  let unsupported = $derived(hasImages && (!vision || images.length > 8))
+  let blocked = $derived(busy || attaching || unsupported)
   let title = $state('')
   let stick = $state(untrack(() => !lastPosition(chat.id)))
   let current = $derived(chat.settings)
@@ -499,6 +504,9 @@
         {chat}
         {t}
         busy={busy || attaching}
+        {toggleVision}
+        {model}
+        loaded={modelState === 'loaded'}
         refresh={history}
         {removeChat}
         wait={() => drafts.wait(chat.id)}
@@ -641,6 +649,9 @@
                   workspace={call.workspace ?? workspace}
                   runner={call.runner}
                   code={call.code}
+                  risk={call.risk}
+                  host={call.host}
+                  via={call.via}
                   decision={call.decision}
                   name={call.name}
                   args={call.arguments}
@@ -689,6 +700,9 @@
                 </form>
               {/if}
               {#if active.text}<Answer {t} text={active.text} streaming />{/if}
+              {#if active.round}
+                <div class="sub">{t('Раунд', 'Round')} {active.round.round}/{active.round.limit}</div>
+              {/if}
               {#if active.usage}<TokenStats {t} usage={active.usage} live />{/if}
               {#if active.phase !== 'approval' && !active.question}<div class="row sub progress">
                   <LoaderCircle class="spin" />{runName}
@@ -717,13 +731,16 @@
               ><Undo2 />{t('Отменить вставку', 'Undo insertion')} · Ctrl+Z</button
             >
           {/if}
-          {#if hasImages || discard.length}
+          {#if unsupported || discard.length}
             <div class="row vision error" role="status">
-              {#if hasImages}
+              {#if unsupported}
                 <span class="grow"
-                  >{t(
-                    'Без Vision изображения блокируют отправку.',
-                    'Images block sending without Vision.',
+                  >{images.length > 8 ? t('До 8 изображений за один ход.', 'Up to 8 images per turn.') : toggleVision ? t(
+                    'Зрение отключено. Включите его в меню «⋯» у названия диалога или уберите изображения.',
+                    'Vision is off. Enable it from the ⋯ menu by the chat title or remove the images.',
+                  ) : t(
+                    'Этот чат передаёт модели только текст. Уберите изображения для отправки.',
+                    'This chat sends only text to the model. Remove images to send.',
                   )}</span
                 >
                 <button
@@ -743,6 +760,10 @@
               {/if}
             </div>
           {/if}
+          {#if hasImages && !unsupported}
+            <div class="sub" role="status">{t('Изображения','Images')} · {images.length}
+            </div>
+          {/if}
           {#if files.length}
             <details open={files.length <= 3}>
               <summary
@@ -757,7 +778,7 @@
                   · {t('Подсчёт токенов при отправке', 'Tokens counted on send')}{/if}
               </summary>
               <AttachmentList {t} {files} remove={removeAttachment} busy={busy || attaching} />
-              {#if !hasImages && !chat.draft.trim()}
+              {#if !unsupported && !chat.draft.trim()}
                 <p class="sub">
                   {t('Добавьте сообщение к вложениям.', 'Add a message for these attachments.')}
                 </p>
@@ -835,6 +856,7 @@
         <div class="row toolbar">
           <Attachments
             {t}
+            {vision}
             busy={busy || !visible || drawer}
             files={staged}
             id={chat.id}

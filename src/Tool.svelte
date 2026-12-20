@@ -17,6 +17,9 @@
     runner,
     code,
     decision,
+    host = false,
+    risk,
+    via,
   }: {
     t: T
     name: string
@@ -29,8 +32,21 @@
     runner?: string
     code?: string
     decision?: string
+    host?: boolean
+    risk?: string
+    via?: string
     decide?: (choice: ToolDecision) => void
   } = $props()
+  const warnings = $derived<Record<string, string>>({
+    destructive: t('Команда может удалить или заменить данные.', 'This command can remove or replace data.'),
+    overwrite: t('Файл будет перезаписан или потеряет значительную часть содержимого.', 'This replaces a file or removes much of its content.'),
+    compound: t('Составная команда или перенаправление. Проверьте все операции.', 'Shell syntax or redirection. Review all operations.'),
+    sensitive: t('Возможно чтение ключей или других секретов.', 'May read keys or other secrets.'),
+    git: t('Проверьте изменения репозитория и удалённые операции.', 'Review repository changes and remote operations.'),
+    system: t('Возможны изменения системы, прав или процессов.', 'May affect the system, permissions or processes.'),
+    transfer: t('Возможна передача данных за пределы компьютера.', 'May transfer data outside this computer.'),
+    code: t('Действия программы требуют ручной проверки.', 'Review what this program does.'),
+  })
   const pending = $derived(status === 'pending' && !!decide)
   const busy = $derived(status === 'executing')
   const ok = $derived(status === 'ok')
@@ -62,7 +78,7 @@
     if (preview) return t('Разрешить предпросмотр этого файла в чате', 'Allow previews of this file in this chat')
     if (diff) return t('Разрешить все правки этого файла в чате', 'Allow all edits to this file in this chat')
     if (demo && !workspace) return t('Разрешить чтение учебной папки в чате', 'Allow reading the practice folder in this chat')
-    if (name === 'read_file' || name === 'read_multiple_files')
+    if (name === 'read_file' || name === 'read_image' || name === 'read_multiple_files')
       return t('Разрешить чтение всей папки в чате', 'Allow reading the entire folder in this chat')
     return t('Разрешить по всей папке в этом чате', 'Allow throughout the folder in this chat')
   })
@@ -83,6 +99,11 @@
       </span>
     </summary>
     {#if expanded || autoOpen}
+      {#if risk}
+        <p class="risk"><strong>{t('Проверка риска', 'Risk review')}</strong> · {warnings[risk] || warnings.code}</p>
+      {/if}
+      {#if via}<p class="sub">{t('Встроенное чтение', 'Built-in reader')} · {via}</p>{/if}
+      {#if host}<p class="sub">{t('На компьютере · Файлы и сеть', 'On computer · Files and network')}</p>{/if}
       {#if pending && !command && !web}
         <p class="target">
           {#if demo && !workspace}
@@ -103,7 +124,7 @@
       {/if}
       {#if decision === 'allow_once'}<p class="sub">{t('Разрешено один раз', 'Allowed once')}</p>
       {:else if decision === 'allow_all'}<p class="sub">
-          {t('Включён полный доступ для этого чата', 'Full access enabled for this chat')}
+          {t('Разрешены инструменты в песочнице', 'Sandboxed tools allowed')}
         </p>
       {:else if decision === 'allow_always'}<p class="sub">
           {t('Разрешение сохранено в этом чате', 'Permission saved in this chat')}
@@ -111,10 +132,11 @@
       {:else if decision === 'saved'}<p class="sub">
           {t('По сохранённому разрешению', 'Allowed by saved permission')}
         </p>
+      {:else if decision === 'host'}<p class="sub">{t('Автоматически', 'Automatic')} · Full access</p>
       {:else if decision === 'approve' || decision === 'full'}<p class="sub">
           {t('Разрешено автоматически', 'Automatically allowed')} · {decision === 'full'
-            ? 'Full access'
-            : 'Approve'}
+            ? t('Песочница', 'Sandbox')
+            : 'Approve for me'}
         </p>
       {:else if decision === 'read'}<p class="sub">
           {t('Чтение разрешено в этом чате', 'Reading allowed in this chat')}
@@ -127,17 +149,17 @@
       {/if}
       {#if command}
         {#if pending}<p>
-            {t('Рабочая папка', 'Working directory')} <code>{visible(workspace)} → /work</code> · 30 {t(
+            {t('Рабочая папка', 'Working directory')} <code>{visible(workspace)}{host ? '' : ' → /work'}</code> · 30 {t(
               'с',
               's',
             )}
           </p>
-          <p>
+          {#if !host}<p>
             {t(
               'Команда может читать всю папку, включая скрытые файлы. Сеть и запись в проект отключены. Вывод получит модель.',
               'The command can read the entire folder including hidden files. Network and project writes are disabled. The model receives the output.',
             )}
-          </p>{/if}
+          </p>{/if}{/if}
         {#if missingCode}
           <p class="error">{t('Сведения о коде недоступны.', 'Code unavailable.')}</p>
         {:else}
@@ -181,18 +203,18 @@
     {/if}
   </details>
   {#if pending && decide}
-    <footer>
+    <footer class:review={!!risk}>
       <button type="button" onclick={() => decide?.('deny')}>{t('Отклонить', 'Deny')}</button>
-      <button type="button" class="save-grant" disabled={missingCode} onclick={() => decide?.('always')}>
+      {#if !risk}<button type="button" class="save-grant" disabled={missingCode} onclick={() => decide?.('always')}>
         {permanent} · {name}
-      </button>
+      </button>{/if}
       <button type="button" class="primary" disabled={missingCode} onclick={() => decide?.('once')}>
         <ShieldCheck />{diff && !preview ? t('Применить правку один раз', 'Apply edit once') : t('Разрешить один раз', 'Allow once')}
       </button>
-      <button type="button" class="full-chat" disabled={missingCode} onclick={() => decide?.('full_chat')}>
-        <strong>{t('Разрешить всё в этом чате', 'Allow all tools in this chat')}</strong>
-        <span>{t('Полный доступ, включая команды и сеть. Сохранится после перезапуска.', 'Full access includes commands and web requests. Stays on after restart.')}</span>
-      </button>
+      {#if !risk}<button type="button" class="full-chat" disabled={missingCode} onclick={() => decide?.('full_chat')}>
+        <strong>{t('Разрешить всё в песочнице', 'Allow all in sandbox')}</strong>
+        <span>{t('Правки, команды и сеть через включённые инструменты этого чата. Сохранится после перезапуска.', 'Edits, sandbox commands and web tools in this chat. Persists after restart.')}</span>
+      </button>{/if}
     </footer>
   {/if}
 </div>
@@ -269,6 +291,9 @@
     padding: 10px 12px;
     border-top: 1px solid var(--border-1);
   }
+  .risk { color: var(--warn-text); background: var(--warn-bg); padding: 8px; border-radius: 6px }
+  footer.review { grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)) }
+  footer.review button { white-space: normal }
   .full-chat {
     grid-column: 1 / -1;
     flex-wrap: wrap;

@@ -5,6 +5,9 @@ export interface Request {
   name: string
   arguments: unknown
   decision?: string
+  risk?: string
+  host?: boolean
+  via?: string
   runner?: string
   code?: string
   workspace?: string
@@ -23,6 +26,7 @@ export interface Run {
   changedSettings?: boolean
   model: string
   question?: { call_id: string; question: string; options: string[]; text: string; sending: boolean }
+  round?: { round: number; limit: number }
   phase: string
   text: string
   reasoning: string
@@ -51,6 +55,9 @@ export function event(run: Run, e: AppEvent) {
   const p = e.payload
   const call = run.calls.find((c) => c.call_id === p.call_id)
   switch (e.kind) {
+    case 'agent.round':
+      run.round = p
+      break
     case 'tools.selected':
       run.tool_diagnostics = p
       break
@@ -146,6 +153,7 @@ export function indexCalls(messages: Stored[]) {
       runner: msg.runner,
       code: msg.code,
       decision: msg.tool_decision,
+      host: msg.host, risk: msg.risk, via: msg.via,
       result: msg.content,
     }
   }

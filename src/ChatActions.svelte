@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Ellipsis, Trash2 } from 'lucide-svelte'
+  import { Ellipsis, Eye, EyeOff, Trash2 } from 'lucide-svelte'
   import type { Chat } from './contract'
   import type { T } from './help'
   import { api, errorHint } from './backend'
@@ -12,6 +12,9 @@
     removeChat,
     wait,
     setArchive,
+    toggleVision,
+    model,
+    loaded,
   }: {
     chat: Chat
     t: T
@@ -20,6 +23,9 @@
     removeChat: (id: string, token: string) => Promise<void>
     wait: () => Promise<unknown>
     setArchive: (value: boolean) => void
+    toggleVision?: () => Promise<void>
+    model: string
+    loaded: boolean
   } = $props()
   let modal: HTMLDialogElement
   let preview = $state<{ title: string; messages: number; files: number; token: string }>()
@@ -90,6 +96,27 @@
       )}
     </p>
   {:else}
+    {#if toggleVision}
+      <section>
+        <strong>{model}</strong>
+        <p class="sub">
+          {t('Для всех чатов с этой моделью.', 'Applies to all chats using this model.')}
+          {#if loaded}
+            {t('Модель перезагрузится. Кэш контекста очистится.', 'The model will reload and its context cache will clear.')}
+          {/if}
+          {#if chat.settings.engine === 'bigmoe'}
+            {t('BigMoeOnEdge может оставить проектор в памяти.', 'BigMoeOnEdge may keep the projector in memory.')}
+          {/if}
+        </p>
+        <button onclick={() => { modal.close(); void toggleVision?.() }}>
+          {#if chat.settings.vision_mode === 'off'}
+            <Eye />{t('Включить зрение', 'Enable vision')}
+          {:else}
+            <EyeOff />{t('Отключить зрение', 'Disable vision')}
+          {/if}
+        </button>
+      </section>
+    {/if}
     <div class="actions">
       <button disabled={working} onclick={() => action('pinned')}
         >{chat.pinned ? t('Открепить', 'Unpin') : t('Закрепить', 'Pin')}</button
@@ -114,6 +141,15 @@
 </dialog>
 
 <style>
+  section {
+    background: var(--surface-2);
+    border: 1px solid var(--border-1);
+    border-radius: 10px;
+    margin-bottom: 14px;
+    padding: 12px;
+  }
+  section p { margin: 4px 0 10px }
+  section button { width: 100% }
   .actions {
     display: grid;
     gap: 8px;

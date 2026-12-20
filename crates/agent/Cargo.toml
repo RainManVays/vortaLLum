@@ -9,8 +9,9 @@ glob = "0.3"
 base64 = "0.23"
 url = "2"
 rusqlite = { version = "0.41", features = ["bundled"] }
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde_json = "1"
 sha2 = "0.10"
 similar = "2"
+shlex = "2"
 tempfile = "3"

@@ -1,0 +1,5 @@
+{"v":1,"comparison_id":"pair","run_id":"a1","variant":"A","generation":1,"seq":1,"kind":"running","payload":{}}
+{"v":1,"comparison_id":"pair","run_id":"a1","variant":"A","generation":1,"seq":2,"kind":"text","payload":{"text":"42"}}
+{"v":1,"comparison_id":"pair","run_id":"a1","variant":"A","generation":1,"seq":3,"kind":"completed","payload":{"text":"42","reasoning":"","usage":{"prompt_tokens":50,"completion_tokens":2,"ttft_ms":30,"total_ms":70}}}
+{"v":1,"comparison_id":"pair","run_id":"b1","variant":"B","generation":1,"seq":1,"kind":"running","payload":{}}
+{"v":1,"comparison_id":"pair","run_id":"b1","variant":"B","generation":1,"seq":2,"kind":"cancelled","payload":{}}

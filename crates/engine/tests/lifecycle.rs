@@ -12,6 +12,9 @@ use std::{
 };
 use vortallum_engine::Engine;
 
+// Keep process-wide FD/thread accounting isolated across lifecycle checks.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const STUB: &str = r#"#!/usr/bin/python3 -I
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json, os, pathlib, signal, subprocess, sys, time
@@ -100,7 +103,16 @@ class API(BaseHTTPRequestHandler):
         self.send_header("Content-Type","text/event-stream")
         self.send_header("Transfer-Encoding","chunked")
         self.end_headers()
-        for event in [b'{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}',b'[DONE]']:
+        events = [b'{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}',b'[DONE]']
+        if text in ("compare", "cut"):
+            assert body["messages"]==[{"role":"system","content":"instruction"},{"role":"user","content":text}]
+            assert "tools" not in body and "tool_choice" not in body and body["seed"]==42
+            events.insert(0,b'{"choices":[{"delta":{"reasoning_content":"think"}}]}')
+            if text=="cut":
+                events.pop()
+            else:
+                events.insert(2,b'{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}')
+        for event in events:
             data=b"data: "+event+b"\n\n"
             self.wfile.write(b"%x\r\n" % len(data)+data+b"\r\n")
         self.wfile.write(b"0\r\n\r\n")
@@ -165,6 +177,7 @@ fn body(text: &str) -> Value {
 #[test]
 #[ignore = "uses loopback sockets and python3, no models"]
 fn repeated_load_stream_cancel_and_stop() {
+    let _guard = SERIAL.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let server = root.join("synthetic-server");
@@ -316,5 +329,100 @@ fn check_bigmoe_recovery(root: &Path, model: &Path) {
             "transient config was retained"
         );
         assert!(!folder.join("unexpected-load").exists());
+    }
+}
+
+#[test]
+#[ignore = "uses loopback sockets and python3, no models"]
+fn comparison_attempts() {
+    let _guard = SERIAL.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("synthetic-server");
+    fs::write(&server, STUB).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+    let model = dir.path().join("empty");
+    fs::write(&model, []).unwrap();
+    let initial = (count("fd"), count("task"));
+    let input = |text| {
+        json!({"messages":[
+            {"role":"system","content":"instruction"},{"role":"user","content":text}
+        ]})
+    };
+    for kind in ["native", "bigmoe"] {
+        let mut engine = Engine::new();
+        engine.set_trace(Some(Box::new(|_, _| panic!("stand data in chat trace"))));
+        let cancel = AtomicBool::new(false);
+        let mut profile = json!({"engine":kind,"mode":"cpu","server":server,"model":model,
+            "threads":1,"context":1024,"preset":"fixture","max_tokens":20,"seed":42});
+        let mut latest = Value::Null;
+        let result = engine
+            .compare(&profile, input("compare"), &cancel, &mut |event, data| {
+                if event == "usage.updated" {
+                    latest = data;
+                }
+            })
+            .unwrap();
+        assert_eq!(result["text"], "OK");
+        assert_eq!(result["reasoning"], "think");
+        assert_eq!(result["usage"], latest);
+        assert_eq!(latest["reused"], false);
+        assert_eq!(latest["n_ctx"], 1024);
+        assert_eq!(latest["prompt_tokens"], 3);
+        assert_eq!(latest["completion_tokens"], 2);
+        assert_eq!(latest["budget"]["omitted"], 0);
+        assert!(latest["peak_rss_mib"].as_u64().unwrap() > 0);
+        for unknown in [
+            "peak_vram_mib",
+            "peak_charged_mib",
+            "cache_n",
+            "predicted_per_second",
+        ] {
+            assert!(latest[unknown].is_null());
+        }
+        let ttft = latest["ttft_ms"].as_f64().unwrap();
+        let visible = latest["first_text_ms"].as_f64().unwrap();
+        let total = latest["total_ms"].as_f64().unwrap();
+        assert!(ttft <= visible && visible + latest["load_ms"].as_f64().unwrap() <= total);
+        profile["temperature"] = json!(0.1);
+        let warm = engine
+            .compare(&profile, input("short"), &cancel, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(warm["usage"]["pid"], latest["pid"]);
+        assert_eq!(warm["usage"]["reused"], true);
+        assert_eq!(warm["usage"]["reload_reasons"], json!([]));
+        assert!(warm["usage"]["completion_tokens"].is_null());
+        profile["context"] = json!(2048);
+        let cold = engine
+            .compare(&profile, input("compare"), &cancel, &mut |_, _| {})
+            .unwrap();
+        assert_ne!(cold["usage"]["pid"], latest["pid"]);
+        assert_eq!(cold["usage"]["reload_reasons"], json!(["context"]));
+        assert_eq!(cold["usage"]["reused"], false);
+        assert_eq!(
+            engine
+                .compare(&profile, input("cut"), &cancel, &mut |_, _| {})
+                .unwrap_err(),
+            "malformed_stream"
+        );
+        assert_eq!(engine.status()["state"], "error");
+        for boundary in ["model.state", "request.sent", "message.delta"] {
+            cancel.store(false, Ordering::Release);
+            let error = engine
+                .compare(&profile, input("compare"), &cancel, &mut |event, _| {
+                    if event == boundary {
+                        cancel.store(true, Ordering::Release);
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(error, "cancelled");
+            assert_eq!(engine.status()["state"], "empty");
+            assert_idle(initial);
+        }
+        cancel.store(false, Ordering::Release);
+        engine
+            .compare(&profile, input("compare"), &cancel, &mut |_, _| {})
+            .unwrap();
+        engine.stop();
+        assert_idle(initial);
     }
 }

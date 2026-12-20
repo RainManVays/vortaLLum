@@ -17,7 +17,7 @@
     t: T
     profiles: Profiles
     base: Settings
-    model?: Model
+    model?: Pick<Model, 'recommended'>
     preset: string
     common: boolean
     setting: keyof Settings
@@ -28,7 +28,8 @@
   let recommended = $derived(model?.recommended?.[setting])
   let label = $derived(info(t, field).label)
   function format(v: unknown) {
-    if (v == null) return t('По умолчанию', 'Default')
+    if (v == null) return setting === 'ram_limit_mib' ? t('Без лимита', 'Unlimited') : t('Авто', 'Auto')
+    if (setting.endsWith('_mib')) return String(v) + t(' МиБ', ' MiB')
     if (setting === 'mode') return modeName(String(v), t)
     if (setting === 'engine') return engineName(String(v), t)
     if (typeof v === 'boolean') return v ? t('Вкл.', 'On') : t('Выкл.', 'Off')
@@ -41,19 +42,24 @@
 {#if !common}
   <div class="sources">
     <span class:active={!custom && recommended === undefined} title={format(base[setting])}
-      >{t('Общее', 'Global')} · {format(base[setting])}</span
+      >{t('По умолчанию', 'Default')} · {format(base[setting])}</span
     >
     {#if recommended !== undefined}<span class:active={!custom}
-        >{t('Из конфига', 'Preset')} · {format(recommended)}</span
+        >{t('Из настроек модели', 'Model recommendation')} · {format(recommended)}</span
       >{/if}
     {#if custom}
       <span class="active">{t('Своё значение', 'Custom')}</span>
       <button
         class="plain"
         type="button"
-        aria-label={t('Сбросить', 'Reset') + ' · ' + label}
+        aria-label={setting === 'context'
+          ? t('Вернуть размер контекста', 'Restore context size')
+          : t('Сбросить', 'Reset') + ' · ' + label}
         title={t('Вернуть унаследованное значение', 'Restore inherited value')}
-        onclick={reset}><Undo2 />{t('Сбросить', 'Reset')}</button
+        onclick={reset}
+        ><Undo2 />{setting === 'context'
+          ? t('Вернуть размер контекста', 'Restore context size')
+          : t('Сбросить', 'Reset')}</button
       >
     {/if}
   </div>

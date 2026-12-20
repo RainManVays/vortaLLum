@@ -296,6 +296,18 @@ pub(super) fn validate(p: &Value) -> Result<()> {
     let model = Path::new(path(p, "model")?)
         .canonicalize()
         .map_err(|e| e.to_string())?;
+    if let Some(file) = p["mmproj"].as_str() {
+        let root = Path::new(p["models_root"].as_str().ok_or("outside_models_dir")?)
+            .canonicalize()
+            .map_err(|_| "outside_models_dir")?;
+        let path = Path::new(file);
+        if !path.starts_with(&root)
+            || path.canonicalize().ok().as_deref() != Some(path)
+            || !path.is_file()
+        {
+            return Err("invalid_projector".into());
+        }
+    }
     if let Some(root) = p["models_root"].as_str() {
         if !model.starts_with(Path::new(root).canonicalize().map_err(|e| e.to_string())?) {
             return Err("outside_models_dir".into());
@@ -474,6 +486,13 @@ impl Server {
                 "--threads",
                 &p["threads"].to_string(),
             ]);
+            if let Some(file) = p["mmproj"].as_str() {
+                // Keep the vision encoder in host RAM even when llama.cpp fits
+                // language layers on CUDA automatically.
+                cmd.args(["--mmproj", file, "--no-mmproj-offload"]);
+            } else {
+                cmd.arg("--no-mmproj");
+            }
             if let Some(t) = p["template"].as_str() {
                 cmd.args(["--chat-template-file", t]);
             } else if coder_template(model) {

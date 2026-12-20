@@ -221,6 +221,28 @@ pub fn suggestions(v: &Value) -> Result<Value> {
     Ok(Value::Array(items))
 }
 
+/// Explicit stand selections. Empty means no skills, including when a
+/// prompt or an attached file happens to contain a mention.
+pub fn selected(v: &Value, aliases: &[String]) -> Result<String> {
+    if aliases.is_empty() {
+        return Ok(String::new());
+    }
+    let mut remaining = aliases.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let mut text = String::new();
+    visit_enabled(v, |alias, name, _, source| {
+        if remaining.remove(alias) && text.len() <= BYTES {
+            text.push_str(&format!("\n## Skill: {name}\n{source}\n"));
+        }
+    })?;
+    if !remaining.is_empty() {
+        return Err("skill_unavailable".into());
+    }
+    if text.len() > BYTES {
+        return Err("skills_too_large".into());
+    }
+    Ok(text)
+}
+
 pub fn instructions(v: &Value, message: &str) -> Result<String> {
     if v["enabled"].is_null() || v["enabled"].as_array().is_some_and(Vec::is_empty) {
         validate(v)?;

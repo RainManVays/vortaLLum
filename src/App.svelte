@@ -5,6 +5,8 @@
   import { listen } from '@tauri-apps/api/event'
   import {
     MessagesSquare,
+    Ellipsis,
+    GitCompareArrows,
     Box,
     Settings as Cog,
     ArrowUpRight,
@@ -18,7 +20,7 @@
   } from 'lucide-svelte'
   import logo from '../src-tauri/icons/icon.png'
   import { locale } from './help'
-  import { api, errorHint, engineName, modeName, modelName, memory } from './backend'
+  import { api, errorHint, engineName, modeName, modelName, memory, projector, setVisionOverride } from './backend'
   import type { Profiles, Settings, Chat, Bootstrap, Status, Model, AppEvent, ToolDecision } from './contract'
   import { batchedEvents, currentEvent, event, type Run } from './run'
   import { Session, rememberPosition, lastPosition, type Position, draftWriter } from './session.svelte'
@@ -29,7 +31,12 @@
   let setup = $state.raw<FirstRun>()
   import Profile from './Profile.svelte'
 
-  type Page = 'chat' | 'models' | 'settings'
+  type Page = 'chat' | 'models' | 'settings' | 'stand'
+  let more = $state(false)
+  let moreButton = $state<HTMLButtonElement>(null!)
+  function dismissMore(e: Event) {
+    if (more && !(e.target as Element)?.closest?.('.more')) more = false
+  }
   let page = $state<Page>('chat'),
     section = $state('chat')
   let chat = $state.raw<Session>(),
@@ -69,7 +76,7 @@
     continuation.close()
     await open(undefined, summary.trim())
   }
-  let discard = $state<HTMLDialogElement>(null!)
+  let profile = $state<ReturnType<typeof Profile>>()
   let nextPage: Page = 'chat'
   let home = $state<HTMLButtonElement>(null!)
   let loadingOnly = $state(false)
@@ -79,7 +86,6 @@
   let deferrable = $derived(
     !!run?.id && run.chat === chat?.id && !loadingOnly && !locked && !stopping && !pending,
   )
-  let savingNavigation = false
   let nextSection = 'chat'
   let profileVersion = $state(0)
   let usage = $derived(
@@ -91,7 +97,7 @@
       ? n.toLocaleString(t('ru', 'en'), { maximumFractionDigits: 1 }) + ' ' + t('ток/с', 'tok/s')
       : '—'
   }
-  let settings = $derived(page === 'chat' ? chat?.settings : draft)
+  let settings = $derived(page === 'chat' || page === 'stand' ? chat?.settings : draft)
   let t = $derived(locale(settings?.locale ?? 'system'))
   let loadedContext = $derived(
     status.state === 'ready' && status.preset === settings?.preset && status.engine === settings?.engine
@@ -131,6 +137,7 @@
   const current = $derived(chat?.settings)
   const selected = $derived(catalog.find((m) => m.id === current?.preset))
   const model = $derived(modelName(selected, current?.preset ?? ''))
+  const canToggleVision = $derived(!!selected?.available && !!current && current.engine !== 'demo' && !!projector(selected, current))
   const modelState = $derived(
     status.state === 'ready' && status.preset === current?.preset && status.engine === current?.engine
       ? 'loaded'
@@ -139,6 +146,11 @@
         : selected?.available
           ? 'available'
           : 'missing',
+  )
+  const visionState = $derived(
+    modelState === 'loaded' && canToggleVision && current?.vision_mode === 'off'
+      ? t(' · Зрение отключено', ' · Vision off')
+      : status.state === 'ready' && status.vision ? ' · Vision' : '',
   )
   const tracing = traceActive(() => savedProfiles?.logging)
   const trace = $derived(tracing.active)
@@ -244,6 +256,8 @@
       catalogRoot = data.chat.settings.models_root
       chats = data.chats
       catalog = data.models
+      catalogError = data.models_error
+      presets = data.presets ?? Object.fromEntries(data.models.map((m) => [m.id, m]))
       status = data.status
       defaults = data.defaults
       savedProfiles = data.profiles
@@ -351,7 +365,7 @@
   })
   function goHome() {
     for (const modal of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
-      if (modal === discard) return
+      if (modal.hasAttribute('data-leave')) return
       if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close()
       if (modal.open) return
     }
@@ -361,6 +375,7 @@
   // Native modal backdrops receive pointer events on behalf of the covered top bar.
   let pressed: HTMLDialogElement | undefined
   function backdrop(e: MouseEvent) {
+    dismissMore(e)
     const modal = e.target instanceof HTMLDialogElement ? e.target : undefined
     const isOutside = (el: HTMLElement) => {
       const r = el.getBoundingClientRect()
@@ -376,28 +391,20 @@
     else if (modal.matches('[data-help], [data-dismissible]')) modal.close()
   }
   function navigate(target: Page, initial = 'chat', force = false) {
+    more = false
     if (!force && locked) return
     if (!force && pending && target !== 'chat') {
       notice = t('Настройки ожидают завершения ответа.', 'Settings will apply after the reply.')
       return
     }
-    if (
-      !force &&
-      page !== 'chat' &&
-      ((page === 'models' && chat?.settings.preset !== draft?.preset) ||
-        chat?.settings.workspace !== draft?.workspace ||
-        chat?.settings.policy !== draft?.policy ||
-        chat?.settings.agent !== draft?.agent ||
-        JSON.stringify(savedProfiles) !== JSON.stringify(profiles))
-    ) {
+    if (!force && (page === 'settings' || page === 'models') && profile?.confirmExit()) {
       nextPage = target
       nextSection = initial
-      discard.showModal()
       return
     }
     // Keep the frequently reopened context form for this chat. Models have a
     // separate layout. Never mount a hidden form just because a chat was edited.
-    const keep = target !== 'chat' || page === 'settings' || (page === 'chat' && !!draft)
+    const keep = target !== 'stand' && (target !== 'chat' || page === 'settings' || (page === 'chat' && !!draft))
     if (target !== 'chat' && (page !== 'chat' || target === 'models')) profileVersion++
     page = target
     section = initial
@@ -405,17 +412,25 @@
     profiles = keep && savedProfiles ? $state.snapshot(savedProfiles) : undefined
     if (chat && catalogRoot !== chat.settings.models_root) reloadCatalog(chat.settings.models_root)
   }
-  let catalogRoot = ''
+  let catalogRoot = $state<string>()
+  let catalogError = $state<string>()
+  let presets = $state<NonNullable<Bootstrap['presets']>>({})
   let scanId = 0
   async function reloadCatalog(root: string) {
-    catalogRoot = root
+    catalogRoot = undefined
+    catalogError = undefined
+    catalog = []
     const scan = ++scanId
     try {
       const models = await api<Model[]>('scan_models', { root })
-      if (scan === scanId) catalog = models
+      if (scan === scanId) {
+        catalogRoot = root
+        catalog = models
+      }
     } catch (e) {
       if (scan === scanId) {
-        catalog = []
+        catalogRoot = root
+        catalogError = String(e)
         report(e)
       }
     }
@@ -523,28 +538,39 @@
     recovery = undefined
     error = notice = ''
   }
-  async function save(changes: Settings, load = false) {
+  async function toggleVision() {
+    if (!chat || !savedProfiles || !defaults || busy || pending || !canToggleVision || page !== 'chat') return
+    const changes = $state.snapshot(chat.settings)
+    const proposed = $state.snapshot(savedProfiles)
+    changes.vision_mode = changes.vision_mode === 'off' ? 'always' : 'off'
+    setVisionOverride(proposed, defaults, catalog, changes.preset, 'vision_mode', changes.vision_mode)
+    await save(changes, modelState === 'loaded', 'chat', proposed)
+  }
+  async function save(
+    changes: Settings, load = false, action: 'chat' | 'leave' | 'stay' = 'chat',
+    proposed = page === 'chat' ? undefined : profiles,
+  ) {
     const deferred = page !== 'chat' && !load && deferrable ? run?.id : undefined
     if (!chat || (busy && !deferred)) return
-    const destination = savingNavigation ? nextPage : 'chat'
-    const initial = savingNavigation ? nextSection : 'chat'
+    const destination = action === 'leave' ? nextPage : 'chat'
+    const initial = action === 'leave' ? nextSection : 'chat'
     locked = true
     try {
       const id = chat.id
 
-      if (page !== 'chat' && profiles) {
+      if (proposed) {
         if (deferred && draft)
           pending = {
             id,
             run: deferred,
             page,
             draft: $state.snapshot(draft),
-            profiles: $state.snapshot(profiles),
+            profiles: $state.snapshot(proposed),
           }
         const updated = await api<{ chat: Chat; profiles: Profiles } | { deferred: true }>('save_profiles', {
           id,
           settings: changes,
-          profiles,
+          profiles: proposed,
           ...(deferred ? { after_run_id: deferred } : {}),
         })
         if ('deferred' in updated) {
@@ -563,7 +589,12 @@
       }
 
       if (page !== 'chat') recovery = undefined
-      navigate(destination, initial, true)
+      if (action === 'stay' && savedProfiles && page === 'settings') {
+        profiles = $state.snapshot(savedProfiles)
+        if (catalogRoot !== chat.settings.models_root) await reloadCatalog(chat.settings.models_root)
+        await tick()
+        profile?.applied()
+      } else navigate(destination, initial, true)
       error = notice = ''
       if (load) {
         loadingOnly = true
@@ -781,8 +812,13 @@
     }
     if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') {
-      if (page !== 'chat') navigate('chat')
-      else if ((e.target as Element)?.closest?.('#history-panel')) return
+      if (more) {
+        more = false
+        moreButton.focus()
+      } else if (page !== 'chat') {
+        e.preventDefault()
+        navigate('chat')
+      } else if ((e.target as Element)?.closest?.('#history-panel')) return
       else if (side && !cutoff.matches) side = false
       else if (
         run &&
@@ -803,7 +839,7 @@
     }
     if (e.code === 'KeyS' && page !== 'chat') {
       e.preventDefault()
-      document.querySelector<HTMLFormElement>('#profile-form:not([hidden])')?.requestSubmit()
+      if (!e.repeat) profile?.submit()
     }
     if (e.code === 'KeyN' && page === 'chat') {
       e.preventDefault()
@@ -818,7 +854,7 @@
   }
 </script>
 
-<svelte:window onkeydown={key} onpointerdowncapture={backdrop} onclickcapture={backdrop} />
+<svelte:window onfocusin={dismissMore} onkeydown={key} onpointerdowncapture={backdrop} onclickcapture={backdrop} />
 {#if setup}
   <Setup {t} initial={setup} oncomplete={bootstrap} />
 {:else}
@@ -847,22 +883,24 @@
             onclick={() => (side = !side)}><PanelLeft /></button
           >
         {/if}
-        <button
-          class="model"
-          title={t('Открыть модели', 'Open models') + ' · ' + model}
-          onclick={() => navigate('models')}
-        >
-          <Box /><span class="ellipsis">{model}</span><ArrowUpRight />
-        </button>
-        <button
-          class="plain engine"
-          title={t('Открыть настройки движка', 'Open engine settings')}
-          onclick={() => navigate('settings', 'memory')}
-        >
-          <Cpu />{engineName(current?.engine ?? '', t)}{current?.engine === 'demo'
-            ? ''
-            : ' · ' + modeName(current?.mode ?? '', t)}<ArrowUpRight />
-        </button>
+        {#if page !== 'stand'}
+          <button
+            class="model"
+            title={t('Открыть модели', 'Open models') + ' · ' + model}
+            onclick={() => navigate('models')}
+          >
+            <Box /><span class="ellipsis">{model}</span><ArrowUpRight />
+          </button>
+          <button
+            class="plain engine"
+            title={t('Открыть настройки движка', 'Open engine settings')}
+            onclick={() => navigate('settings', 'memory')}
+          >
+            <Cpu />{engineName(current?.engine ?? '', t)}{current?.engine === 'demo'
+              ? ''
+              : ' · ' + modeName(current?.mode ?? '', t)}<ArrowUpRight />
+          </button>
+        {/if}
         <nav>
           {#each [['chat', t('Чат', 'Chat'), MessagesSquare], ['models', t('Модели', 'Models'), Box], ['settings', t('Настройки', 'Settings'), Cog]] as tab}
             {@const Icon = tab[2] as typeof Box}
@@ -876,6 +914,21 @@
               }}><Icon /><span>{tab[1]}</span></button
             >
           {/each}
+          <div class="more">
+            <button
+              bind:this={moreButton}
+              class:current={page === 'stand'}
+              aria-expanded={more}
+              aria-label={t('Ещё', 'More')}
+              title={t('Ещё', 'More')}
+              onclick={() => (more = !more)}
+            ><Ellipsis /><span>{page === 'stand' ? t('Стенд моделей', 'Model bench') : t('Ещё', 'More')}</span></button>
+            {#if more}
+              <div class="panel">
+                <button onclick={() => navigate('stand')}><GitCompareArrows />{t('Стенд моделей', 'Model bench')}</button>
+              </div>
+            {/if}
+          </div>
         </nav>
       {/if}
     </header>
@@ -941,6 +994,8 @@
             {side}
             closeHistory={() => (side = false)}
             {modelState}
+            vision={canToggleVision && chat.settings.vision_mode !== 'off'}
+            toggleVision={canToggleVision ? toggleVision : undefined}
             {removeChat}
             bind:archive
             bind:jump
@@ -966,9 +1021,23 @@
             models={() => navigate('models')}
           />
         {/key}
-        {#if draft && profiles && savedProfiles}
+        {#if page === 'stand'}
+          {#await import('./stand/Stand.svelte')}
+            <div class="splash"><LoaderCircle class="spin" /></div>
+          {:then module}
+            <module.default {catalog} {t} />
+          {:catch problem}
+            <div class="splash error">{String(problem)}</div>
+          {/await}
+        {:else if draft && profiles && savedProfiles}
           {#key profileVersion}
             <Profile
+              bind:this={profile}
+              {locked}
+              chatTitle={chat.title}
+              ondiscard={() => navigate(nextPage, nextSection, true)}
+              onmodels={() => navigate('models')}
+              {refresh}
               {t}
               chatId={chat.id}
               visible={page !== 'chat'}
@@ -979,8 +1048,12 @@
               {savedProfiles}
               {toolNames}
               {catalog}
+              {catalogRoot}
+              {catalogError}
+              {presets}
               onscan={(root, models) => {
                 scanId++
+                catalogError = undefined
                 catalogRoot = root
                 catalog = models
               }}
@@ -989,8 +1062,8 @@
               {status}
               {busy}
               {deferrable}
-              onapply={(load, selection) => save(selection, load)}
-              oncancel={() => navigate('chat', 'chat', true)}
+              onapply={(load, selection, action) => save(selection, load, action)}
+              oncancel={() => navigate('chat')}
               {stateName}
               {trace}
               onsetup={restartSetup}
@@ -1009,7 +1082,7 @@
         </div>
       {/if}
     </main>
-    {#if settings}
+    {#if settings && page !== 'stand'}
       <div class="status">
         <button
           class="diagnostics"
@@ -1024,7 +1097,7 @@
               ? runName
               : status.engine === 'demo'
                 ? t('Демонстрация', 'Demo')
-                : stateName + (!noEngine && status.preset ? ' · ' + status.preset : '')}</span
+                : stateName + (!noEngine && status.preset ? ' · ' + status.preset : '') + visionState}</span
           >
           <span class="grow"></span>
           {#if latest}
@@ -1102,35 +1175,7 @@
       >
     </footer>
   </dialog>
-  <dialog bind:this={discard} aria-label={t('Несохранённые изменения', 'Unsaved changes')}>
-    <h2>{t('Сохранить изменения?', 'Save changes?')}</h2>
-    <p>
-      {t(
-        'Можно сохранить правки или остаться в настройках и продолжить редактирование.',
-        'Save your changes or stay here to keep editing.',
-      )}
-    </p>
-    <footer>
-      <button onclick={() => discard.close()}>{t('Остаться', 'Stay')}</button>
-      <button
-        class="danger"
-        onclick={() => {
-          discard.close()
-          navigate(nextPage, nextSection, true)
-        }}>{t('Отбросить изменения', 'Discard changes')}</button
-      >
-      <button
-        class="primary"
-        disabled={busy && !deferrable}
-        onclick={() => {
-          discard.close()
-          savingNavigation = true
-          document.querySelector<HTMLFormElement>('#profile-form:not([hidden])')?.requestSubmit()
-          savingNavigation = false
-        }}>{deferrable ? t('Применить после ответа', 'Apply after reply') : t('Сохранить', 'Save')}</button
-      >
-    </footer>
-  </dialog>
+
 {/if}
 
 <style>
@@ -1188,6 +1233,21 @@
     align-items: center;
     gap: 4px;
     margin-left: auto;
+  }
+  .more {
+    position: relative;
+  }
+  .more .panel {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 6px);
+    right: 0;
+    padding: 5px;
+    white-space: nowrap;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
+  }
+  .more .panel button {
+    color: var(--text-1);
   }
   nav button {
     background: transparent;
@@ -1288,9 +1348,6 @@
   }
   dialog footer {
     flex-wrap: wrap;
-  }
-  dialog[aria-label] {
-    width: min(94vw, 36rem);
   }
   @container (max-width: 83rem) {
     .diagnostics {

@@ -75,10 +75,7 @@ fn validate_file((name, mime, bytes): &File) -> Result<()> {
         return Err("invalid_attachment_name".into());
     }
     let valid = match mime.as_str() {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        kind if kind.starts_with("image/") => image_mime(bytes) == Some(kind),
         "application/json"
         | "application/toml"
         | "application/xml"
@@ -263,6 +260,43 @@ pub(super) fn attach(tx: &Transaction, chat: &str, seq: i64, request: &Value) ->
     Ok(())
 }
 
+pub(super) fn image_part(mime: &str, bytes: &[u8]) -> Value {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut url = format!("data:{mime};base64,");
+    STANDARD.encode_string(bytes, &mut url);
+    json!({"type":"image_url","image_url":{"url":url}})
+}
+
+pub(super) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+// Keep the user role even for images returned by a tool. Both engines require it.
+// Only the model-facing copy receives pixels. Tool results stay small in the journal.
+pub(super) fn add_image(msg: &mut Value, label: &str, image: Value) -> Result<()> {
+    let content = &mut msg["content"];
+    if let Value::String(text) = content {
+        *content = json!([{"type":"text","text":text}]);
+    }
+    let parts = content.as_array_mut().ok_or("invalid_message")?;
+    if parts.iter().filter(|v| v["type"] == "image_url").count() >= 8 {
+        return Err("image_limit".into());
+    }
+    parts.push(json!({"type":"text","text":format!("\n[Image {}]\n",json!(label))}));
+    parts.push(image);
+    Ok(())
+}
+
 // Enrich only the model-facing copy. UI history and FTS keep the exact user text.
 pub(super) fn expand(
     tx: &Transaction,
@@ -270,25 +304,33 @@ pub(super) fn expand(
     seq: i64,
     msg: &mut Value,
     current: bool,
+    vision: bool,
 ) -> Result<()> {
     if msg["role"] != "user" {
         return Ok(());
     }
     let mut query = tx.prepare_cached(
-        "SELECT a.name,a.mime,CASE WHEN a.mime NOT LIKE 'image/%' THEN a.content END,a.sha256
+        "SELECT a.name,a.mime,CASE WHEN ?3 OR a.mime NOT LIKE 'image/%' THEN a.content END,a.sha256
          FROM attachments a JOIN message_attachments ma ON ma.attachment_id=a.id
          WHERE ma.message_seq=?1 AND a.chat_id=?2 ORDER BY ma.position",
     )?;
-    let mut rows = query.query(params![seq, chat])?;
+    let mut rows = query.query(params![seq, chat, vision])?;
     let Value::String(text) = &mut msg["content"] else {
         return Err("invalid_message".into());
     };
+    let mut images = vec![];
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
         let mime: String = row.get(1)?;
-        if mime.starts_with("image/") {
+        let image = mime.starts_with("image/");
+        if image && (!vision || images.len() >= 8) {
             if current {
-                return Err("unsupported_capability: vision".into());
+                return Err(if vision {
+                    "image_limit"
+                } else {
+                    "unsupported_capability: vision"
+                }
+                .into());
             }
             text.push_str("\n\n[Earlier image omitted]");
             continue;
@@ -298,10 +340,17 @@ pub(super) fn expand(
         if hash != format!("{:x}", Sha256::digest(bytes)) {
             return Err("attachment_changed".into());
         }
-        let header = json!({"name":name,"mime":mime,"bytes":bytes.len()});
-        text.push_str(&format!("\n\n[Attachment {header}]\n"));
-        text.push_str(std::str::from_utf8(bytes)?);
-        text.push_str("\n[/Attachment]");
+        if image {
+            images.push((name, image_part(&mime, bytes)));
+        } else {
+            let header = json!({"name":name,"mime":mime,"bytes":bytes.len()});
+            text.push_str(&format!("\n\n[Attachment {header}]\n"));
+            text.push_str(std::str::from_utf8(bytes)?);
+            text.push_str("\n[/Attachment]");
+        }
+    }
+    for (name, image) in images {
+        add_image(msg, &name, image)?;
     }
     Ok(())
 }

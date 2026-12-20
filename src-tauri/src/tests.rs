@@ -782,7 +782,7 @@ fn agent_modes_require_saved_settings_and_keep_questions_interactive() {
     cfg["agent"] = true.into();
     cfg["workspace"] = json!(dir.path());
     let path = dir.path().join("пример.txt");
-    for policy in ["approve", "full"] {
+    for policy in ["approve", "full", "host"] {
         cfg["policy"] = json!(policy);
         let args = json!({"id":chat["id"],"settings":cfg,"run_id":"forged","text":"read"});
         assert_eq!(
@@ -925,4 +925,362 @@ fn check_ram_cap(engine: &str, stream: bool, mib: u64) {
     }
     call(&s, "unload_model", json!({}));
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
+}
+
+#[test]
+#[ignore = "local Qwen4 35B GGUF and FP16 projector, CPU, ImageMagick, loopback"]
+fn live_qwen4_vision() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::Builder::new().prefix("vorta-").tempdir().unwrap();
+    let s = Service::open(root.into(), dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    for model in init["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["projector"] == true)
+    {
+        eprintln!("{} {}", model["id"], model["projectors"]);
+    }
+    let mut cfg = init["defaults"].clone();
+    cfg["max_tokens"] = json!(96);
+    cfg["context"] = json!(4096);
+    cfg["temperature"] = json!(0.);
+    cfg["threads"] = json!(8);
+    cfg["preset"] = json!("qwen4-35b-a3b-q6");
+    cfg["engine"] = json!(std::env::var("VORTALLUM_VISION_ENGINE").unwrap_or("native".into()));
+    assert!(crate::vision::available(root, &cfg));
+    let mut pid = Value::Null;
+    for color in ["blue", "red"] {
+        let chat = call(&s, "create_chat", json!({"settings":cfg}));
+        let id = &chat["id"];
+        let file = dir.path().join("sample.jpg");
+        assert!(std::process::Command::new("/usr/bin/convert")
+            .args(["-size", "224x224", &format!("xc:{color}")])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success());
+        let data = call(&s, "preview_attachments", json!({"paths":[file]}));
+        let staged = call(
+            &s,
+            "stage_attachment",
+            json!({"id":id,"files":data["files"]}),
+        );
+        let (tx, rx) = mpsc::channel();
+        s.api("send_message",json!({"id":id,"settings":cfg,"text":"Identify the dominant color of this image. Answer with a single English color word.","run_id":uuid::Uuid::new_v4().to_string(),"attachment_ids":[staged[0]["id"]]}),Arc::new(move|v|tx.send(v).unwrap())).unwrap();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(300)).unwrap();
+            if event["kind"] == "model.state" {
+                let v = &event["payload"];
+                eprintln!("{v}");
+                if v["state"] == "ready" {
+                    assert_eq!(v["vision"], true);
+                    if !pid.is_null() {
+                        assert_eq!(pid, v["pid"]);
+                    }
+                    pid = v["pid"].clone();
+                }
+            }
+            if event["kind"] == "run.finished" {
+                assert_eq!(event["payload"]["status"], "completed", "{event}");
+                break;
+            }
+        }
+        let chat = call(&s, "read_chat", json!({"id":id}));
+        assert_eq!(chat["attachments"], json!([]));
+        assert!(!chat.to_string().contains("base64,"));
+        let answer = &chat["messages"][1];
+        eprintln!("{answer}");
+        assert_eq!(
+            answer["content"]
+                .as_str()
+                .unwrap()
+                .trim()
+                .trim_end_matches('.')
+                .to_lowercase(),
+            color
+        );
+    }
+    let file = dir.path().join("sample.mkv");
+    assert!(std::process::Command::new("/usr/bin/ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=yellow:s=224x224:r=5:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=224x224:r=5:d=1",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0",
+            "-c:v",
+            "mpeg4"
+        ])
+        .arg(&file)
+        .status()
+        .unwrap()
+        .success());
+    let chat = call(&s, "create_chat", json!({"settings":cfg}));
+    let mut files = call(&s, "preview_attachments", json!({"paths":[file]}))["files"].take();
+    files[0]["frames_ms"] = json!([0, 1200]);
+    let staged = call(
+        &s,
+        "stage_attachment",
+        json!({"id":chat["id"],"files":files}),
+    );
+    let (tx, rx) = mpsc::channel();
+    s.api("send_message",json!({"id":chat["id"],"settings":cfg,"text":"Name the two dominant colors in chronological order. Reply with only the two English color names.","run_id":uuid::Uuid::new_v4().to_string(),"attachment_ids":[staged[0]["id"],staged[1]["id"]]}),Arc::new(move|v|tx.send(v).unwrap())).unwrap();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(90)).unwrap();
+        if event["kind"] == "run.finished" {
+            assert_eq!(event["payload"]["status"], "completed", "{event}");
+            break;
+        }
+    }
+    let data = call(&s, "read_chat", json!({"id":chat["id"]}));
+    let text = data["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    eprintln!("video: {text}");
+    assert!(
+        text.contains("yellow") && text.contains("blue") && text.find("yellow") < text.find("blue")
+    );
+    turn(
+        &s,
+        &chat,
+        cfg.clone(),
+        "Which color was first? Reply with one English word.",
+        "allow",
+    );
+    let follow = call(&s, "read_chat", json!({"id":chat["id"]}));
+    assert!(follow["messages"][3]["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase()
+        .contains("yellow"));
+    cfg["agent"] = json!(true);
+    cfg["workspace"] = json!(dir.path());
+    cfg["tools"] = json!(["read_image"]);
+    let chat = call(&s, "create_chat", json!({"settings":cfg}));
+    let trace = turn(
+        &s, &chat, cfg.clone(),
+        "Use read_image to inspect sample.jpg. What is its dominant color? Reply with one English color name.",
+        "allow"
+    );
+    assert!(trace.iter().any(|e| e["kind"] == "tool.result"
+        && e["payload"]["name"] == "read_image"
+        && e["payload"]["status"] == "ok"));
+    let data = call(&s, "read_chat", json!({"id":chat["id"]}));
+    let text = data["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    eprintln!("read_image: {text}");
+    assert!(text.contains("red"));
+    assert_eq!(call(&s, "status", json!({}))["pid"], pid);
+    call(&s, "unload_model", json!({}));
+}
+
+#[test]
+#[ignore = "local Qwen4 + projector, CPU, loopback"]
+fn live_projector_cost() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut cfg = catalog::defaults(root);
+    cfg["max_tokens"] = json!(4);
+    cfg["context"] = json!(4096);
+    cfg["threads"] = json!(8);
+    cfg["preset"] = json!("qwen4-35b-a3b-q6");
+    let mut engine = vortallum_engine::Engine::new();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for backend in ["native", "bigmoe"] {
+        cfg["engine"] = json!(backend);
+        for mode in ["off", "always", "always"] {
+            cfg["vision_mode"] = json!(mode);
+            let p = catalog::profile(root, &cfg, None).unwrap();
+            let start = std::time::Instant::now();
+            engine.load(&p, &cancel, &mut |_, _| {}).unwrap();
+            let status = engine.status();
+            eprintln!(
+                "{backend} {mode} elapsed {:?} pid={} vision={} RSS={} MiB projector={}",
+                start.elapsed(),
+                status["pid"],
+                status["vision"],
+                status["ram_mib"],
+                status["projector"]
+            );
+            if backend == "native" {
+                assert_eq!(status["vision"], mode == "always");
+            }
+            let body = json!({"messages":[{"role":"user","content":format!("{} Reply only OK.","hello ".repeat(384))}]});
+            let t = std::time::Instant::now();
+            let mut usage = Value::Null;
+            engine
+                .generate(body, &cancel, &mut |k, v| {
+                    if k == "usage.updated" {
+                        usage = v
+                    }
+                })
+                .unwrap();
+            eprintln!(
+                "prompt {:?} cache={} processed={} RSS={} MiB",
+                t.elapsed(),
+                usage["cache_n"],
+                usage["processed"],
+                engine.status()["ram_mib"]
+            );
+        }
+        engine.stop();
+    }
+}
+
+#[test]
+#[ignore = "requires ffmpeg and Linux Bubblewrap"]
+fn selected_video_frames() {
+    let dir = tempfile::Builder::new().prefix("vorta-").tempdir().unwrap();
+    let file = dir.path().join("sample.mkv");
+    assert!(std::process::Command::new("/usr/bin/ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x240:r=5:d=2",
+            "-c:v",
+            "mpeg4"
+        ])
+        .arg(&file)
+        .status()
+        .unwrap()
+        .success());
+    let mut candidates = crate::files::preview(&json!([file])).unwrap()["files"].take();
+    candidates[0]["frames_ms"] = json!([0, 1000]);
+    let images = crate::files::uploads(&candidates).unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[1].0, "sample.mkv @ 1.000s.jpg");
+    assert_ne!(images[0].2, images[1].2);
+    candidates[0]["frames_ms"] = json!([3000]);
+    assert_eq!(
+        crate::files::uploads(&candidates).unwrap_err(),
+        "video_frame_failed"
+    );
+    fs::write(file, b"changed").unwrap();
+    assert_eq!(
+        crate::files::uploads(&candidates).unwrap_err(),
+        "file_changed"
+    );
+}
+
+#[test]
+#[ignore = "local Qwen4 35B GGUF and FP16 projector, CPU, loopback"]
+fn live_toggle_vision() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempdir().unwrap();
+    let s = Service::open(root.into(), dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let preset = "qwen4-35b-a3b-q6";
+    let mut profiles = init["profiles"].clone();
+    profiles["overrides"][preset] = json!({"context":4096,"threads":8,"threads_auto":false});
+    let id = &init["chat"]["id"];
+    let mut last_pid = Value::Null;
+    for (generation, mode) in ["always", "off", "always"].into_iter().enumerate() {
+        profiles["overrides"][preset]["vision_mode"] = json!(mode);
+        let saved = call(
+            &s,
+            "save_profiles",
+            json!({"id":id,"settings":{"preset":preset},"profiles":profiles}),
+        );
+        profiles = saved["profiles"].clone();
+        let cfg = &saved["chat"]["settings"];
+        assert_eq!(cfg["vision_mode"], mode);
+        let chat = call(&s, "create_chat", json!({"settings":{"preset":preset}}));
+        assert_eq!(chat["settings"]["vision_mode"], mode);
+        let other = call(&s, "create_chat", json!({"settings":{"preset":"qwen3.6"}}));
+        assert_eq!(other["settings"]["vision_mode"], "always");
+        let (tx, rx) = mpsc::channel();
+        s.api(
+            "load_model",
+            json!({"id":id,"settings":cfg}),
+            Arc::new(move |e| tx.send(e).unwrap()),
+        )
+        .unwrap();
+        loop {
+            let e = rx.recv_timeout(Duration::from_secs(90)).unwrap();
+            if e["kind"] == "run.finished" {
+                assert_eq!(e["payload"]["status"], "completed", "{e}");
+                break;
+            }
+        }
+        let status = call(&s, "status", json!({}));
+        eprintln!(
+            "mode={mode} pid={} generation={} vision={} RSS={}",
+            status["pid"], status["generation"], status["vision"], status["ram_mib"]
+        );
+        assert_eq!(status["vision"], mode == "always");
+        assert_ne!(status["pid"], last_pid);
+        assert_eq!(status["generation"], generation + 1);
+        last_pid = status["pid"].clone();
+    }
+    call(&s, "unload_model", json!({}));
+}
+
+#[test]
+#[ignore = "local Qwen4 35B, CPU, loopback and Bubblewrap"]
+fn live_folder_read_with_bash_enabled() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("notes");
+    fs::create_dir(&folder).unwrap();
+    fs::write(
+        folder.join("weekly.txt"),
+        "Статус заказа: доставлен. Номер 7843.",
+    )
+    .unwrap();
+    fs::write(folder.join("other.txt"), "Следующая встреча в пятницу.").unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let s = Service::open(root.into(), dir.path().to_owned()).unwrap();
+    let init = call(&s, "bootstrap", json!({}));
+    let mut cfg = init["defaults"].clone();
+    cfg["max_tokens"] = json!(256);
+    cfg["context"] = json!(8192);
+    cfg["temperature"] = json!(0.);
+    cfg["threads"] = json!(8);
+    cfg["preset"] = json!("qwen4-35b-a3b-q6");
+    cfg["tools"] = json!(vortallum_agent::tool_names());
+    cfg["agent"] = json!(true);
+    cfg["workspace"] = json!(folder);
+    cfg["policy"] = json!("approve");
+    let chat = call(&s, "create_chat", json!({"settings":cfg}));
+    call(
+        &s,
+        "edit_chat",
+        json!({"id":chat["id"],"patch":{"settings":cfg}}),
+    );
+    let events = turn(
+        &s,
+        &chat,
+        cfg,
+        "Посмотри, какие файлы в папке, и найди номер заказа. Назови файлы и номер.",
+        "deny",
+    );
+    let requested = events
+        .iter()
+        .filter(|e| e["kind"] == "tool.requested")
+        .map(|e| (&e["payload"]["name"], &e["payload"]["auto"]))
+        .collect::<Vec<_>>();
+    let data = call(&s, "read_chat", json!({"id":chat["id"]}));
+    let answer = &data["messages"].as_array().unwrap().last().unwrap()["content"];
+    eprintln!("requests={requested:?} answer={answer}");
+    assert!(
+        !requested.is_empty()
+            && requested.iter().all(|(name, auto)| **auto == true
+                && **name != "run_bash"
+                && **name != "run_python")
+    );
+    assert!(answer.as_str().unwrap().contains("7843"));
+    call(&s, "unload_model", json!({}));
 }

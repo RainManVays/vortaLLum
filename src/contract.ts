@@ -12,13 +12,14 @@ export interface Settings {
   gpu_id: string | null
   context: number
   max_tokens: number
+  round_limit: number
   gpu_layers: number | null
   gpu_expert_mib: number | null
   ram_expert_mib: number | null
   temperature: number
   thinking: boolean
   system: string
-  policy: 'ask_each' | 'read' | 'approve' | 'full'
+  policy: 'ask_each' | 'read' | 'approve' | 'full' | 'host'
   locale: 'system' | 'ru' | 'en'
   theme: 'system' | 'dark' | 'light'
   chat_font_size: number
@@ -32,6 +33,8 @@ export interface Settings {
   presence_penalty: number | null
   repeat_penalty: number | null
   seed: number | null
+  vision_mode: 'always' | 'off'
+  projector_file: string
   models_root: string
   moe_stream: boolean
   idle_seconds: number
@@ -61,7 +64,7 @@ export interface ToolSnapshot {
   selected: boolean
   available: boolean
   reasons: string[]
-  permission: 'allow_once' | 'read' | 'approve' | 'full' | 'auto' | 'answer'
+  permission: 'allow_once' | 'read' | 'approve' | 'full' | 'host' | 'auto' | 'answer'
 }
 export interface ToolStatus extends ToolSnapshot {
   workspace: boolean
@@ -96,7 +99,9 @@ export interface Model {
   available: boolean
   problem: string | null
   experts: number | null
+  vision_capable?: boolean
   projector: boolean
+  projectors?: { file: string; bytes: number }[]
 }
 export interface Sample {
   bmoe?: {
@@ -109,7 +114,7 @@ export interface Sample {
     cache_rereads?: number
     flash_wait_s_tok?: number
   }
-  budget?: { window: number; reserve: number; input: number; remaining: number; omitted: number }
+  budget?: { estimated?: boolean; window: number; reserve: number; input: number; remaining: number; omitted: number }
   prompt_tokens?: number
   cache_n?: number
   processed?: number
@@ -145,6 +150,9 @@ export interface Message {
   tool_call_id?: string
   tool_status?: string
   tool_decision?: string
+  risk?: string
+  host?: boolean
+  via?: string
   tool_diff?: string
   runner?: string
   code?: string
@@ -199,6 +207,8 @@ export interface Estimate {
   warnings: string[]
 }
 export interface Status {
+  vision?: boolean
+  projector?: string
   log_error?: boolean
   error?: string
   state: string
@@ -226,6 +236,8 @@ export interface Status {
   version?: string
 }
 export interface Bootstrap {
+  models_error?: string
+  presets?: Record<string, Pick<Model, 'recommended' | 'context_train'>>
   profiles: Profiles
   tool_names: string[]
   chats: Chat[]
@@ -278,6 +290,7 @@ remove_attachment {id,attachment_id} -> Attachment[]
 pick_history {purpose:'import'|'markdown'|'json'} -> string|null
 preview_import {path} / import_history {path,hash} -> {total,imported,duplicates,skipped,unsupported,ids,hash,existing_id?,preview?:{title,first,last,messages,files,bytes}}
 preview_export {id,path,format} / export_chat {id,path,format,preview} -> {path,bytes,exists,hash,previous}
+check_workspace {workspace:string} -> null
 scan_models {root:string} -> Model[]
 status {} -> Status (poll every 2s)
 load_model {id,settings:Settings} -> {run_id:string} async
@@ -290,9 +303,98 @@ revoke_tool_grants {id,name} -> null
 
 listen('vortallum', (event)=> ... event.payload as AppEvent)
 fixtures/events.jsonl envelope; run.started, model.state {state}, message.delta and reasoning.delta
-{text,reset?:boolean}, tool.requested {call_id,name,arguments,diff?:string,auto?:boolean},
-tools.selected {tools,agent,demo,sent,sandbox} as in Message.tool_diagnostics,
-tool.decided {call_id,decision:'allow_once'|'allow_always'|'allow_all'|'saved'|'read'|'approve'|'full'|'deny'}, tool.result {call_id,status,text,decision?},
+{text,reset?:boolean}, tool.requested {call_id,name,arguments,diff?:string,auto?:boolean,risk?:string,host?:boolean,via?:string},
+agent.round {round,limit}, tools.selected {tools,agent,demo,sent,sandbox} as in Message.tool_diagnostics,
+tool.decided {call_id,decision:'allow_once'|'allow_always'|'allow_all'|'saved'|'read'|'approve'|'full'|'host'|'deny'}, tool.result {call_id,status,text,decision?},
 run.finished {status:'completed'|'cancelled'|'failed',error?:string} also sent after load_model.
 Default native CPU Qwen2.5 1.5B. engine demo + workspace null = virtual пример.txt.
 */
+
+// Stand IPC v1. Stand jobs carry their own text and options, never chat identifiers.
+export type StandMode = 'model' | 'skills' | 'agent'
+export interface StandResources {
+  skills: { alias: string; name: string; description: string }[] | null
+  skill_error?: string
+  tools: { name: string; description: string; network: boolean; available: boolean; runner?: string }[]
+}
+export interface StandDecision {
+  call_id: string
+  name: string
+  arguments: Record<string, unknown>
+  code?: string
+  runner?: string
+  recipient?: string
+  question?: string
+  options?: string[]
+}
+export type StandProfile = Partial<Settings> & Pick<Settings, 'preset' | 'engine'> & {
+  execution?: StandMode
+  skill_aliases?: string[]
+  tool_names?: string[]
+  resource_hash?: string
+  weights_id?: string
+  template_id?: string
+  build_id?: string
+  device_id?: string
+}
+export interface StandJob {
+  prompt: string
+  files: { name: string; text: string; sha256?: string }[]
+  A: StandProfile
+  B: StandProfile
+}
+export interface StandPreview {
+  job: StandJob
+  plan_hash: string
+  differences: string[]
+  busy: boolean
+}
+export interface StandUsage extends Usage {
+  round?: number
+  actions?: { call_id: string; name: string; status: string }[]
+  tool_calls?: number
+  tool_ok?: number
+  tool_errors?: number
+  tool_denied?: number
+  wait_ms?: number
+  load_ms?: number
+  total_ms?: number
+  first_text_ms?: number
+  peak_rss_mib?: number
+  peak_vram_mib?: number
+  peak_charged_mib?: number
+  reused?: boolean
+  n_ctx?: number
+  version?: string
+}
+export type StandStatus = 'queued' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'completed'
+export interface StandRun {
+  decision?: StandDecision
+  run_id: string
+  variant: 'A' | 'B'
+  generation: number
+  status: StandStatus
+  profile: StandProfile
+  text: string
+  reasoning: string
+  usage: StandUsage | null
+  error: string | null
+}
+export interface ComparisonSummary {
+  comparison_id: string
+  prompt: string
+  created_at: number
+  selected_run_id: string | null
+  status: StandStatus
+}
+export interface Comparison extends Omit<ComparisonSummary, 'prompt' | 'status'> {
+  job: StandJob
+  runs: StandRun[]
+}
+export interface StandEvent extends Pick<StandRun, 'run_id' | 'variant' | 'generation'> {
+  v: 1
+  seq: number
+  comparison_id: string
+  kind: StandStatus | 'decision' | 'text' | 'reasoning' | 'model.state' | 'usage.updated'
+  payload: { text?: string; reset?: boolean; state?: string } & Partial<Omit<StandRun, 'text'>> & Partial<StandDecision>
+}

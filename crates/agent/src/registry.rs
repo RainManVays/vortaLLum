@@ -38,6 +38,8 @@ fn schemas() -> &'static [Value] {
                 }),&["path"])),
             tool("read_multiple_files","Read up to 16 UTF-8 files. Large files return opening excerpts. Continue with read_file.",
                 object(json!({"paths":array(path.clone(),16)}),&["paths"])),
+            tool("read_image","View a PNG, JPEG, GIF or WebP image in the project (up to 8 MiB). Pixels are added to this turn.",
+                object(json!({"path":path}),&["path"])),
             tool("directory_tree","List visible files under a directory. Use . for the entire project.",
                 object(json!({"path":path}),&["path"])),
             tool("glob","Find matching files relative to path (default .). Example: **/*.rs",
@@ -89,9 +91,12 @@ pub enum GrantScope {
 
 pub fn grant_scope(name: &str) -> GrantScope {
     match name {
-        "read_file" | "read_multiple_files" | "glob" | "directory_tree" | "search_content" => {
-            GrantScope::FolderRead
-        }
+        "read_file"
+        | "read_image"
+        | "read_multiple_files"
+        | "glob"
+        | "directory_tree"
+        | "search_content" => GrantScope::FolderRead,
         "write_file" | "replace_in_file" | "apply_changes" => GrantScope::FileEdit,
         "run_bash" => GrantScope::Bash,
         _ => GrantScope::Exact,

@@ -65,6 +65,8 @@ fn bounded_candidates_keep_recent_whole_turns_and_report_total_omissions() {
         &mut |_| unreachable!(),
         Some(&mut |body, emit| {
             let msgs = body["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["role"], "system");
+            let msgs = &msgs[1..];
             assert_eq!(msgs.len(), 15 + 2 * round);
             for (i, pair) in msgs[..14].as_chunks::<2>().0.iter().enumerate() {
                 assert_eq!(pair[0]["role"], "user");

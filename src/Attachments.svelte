@@ -21,6 +21,7 @@
   type Preview = { files: Candidate[]; skipped: { path: string; reason: string }[]; truncated: boolean }
   let {
     t,
+    vision,
     id,
     files,
     busy,
@@ -28,6 +29,7 @@
     attached,
   }: {
     t: T
+    vision: boolean
     id: string
     files: Attachment[]
     busy: boolean
@@ -55,8 +57,15 @@
   )
   const MiB = 1024 * 1024
   const isImage = (item: Attachment | Candidate) => item.mime.startsWith('image/')
-  let imagesOnly = $derived(!!preview?.files.length && preview.files.every(isImage))
-  let textFiles = $derived(chosen.filter((item) => !isImage(item)))
+  const video = (item: Attachment | Candidate) => item.mime === 'video/frames'
+  const media = (item: Attachment | Candidate) => isImage(item) || video(item)
+  let seconds = $state('0')
+  let frames = $derived(seconds.trim().split(/[ ,]+/).map((v) =>
+    /^\d+(?:\.\d{1,3})?$/.test(v) ? Math.round(Number(v) * 1000) : NaN,
+  ))
+  let videos = $derived(chosen.filter(video))
+  let imagesOnly = $derived(!!preview?.files.length && preview.files.every(media))
+  let textFiles = $derived(chosen.filter((item) => !media(item)))
   let withImages = $derived(chosen.length !== textFiles.length)
   const total = (items: (Attachment | Candidate)[]) => items.reduce((sum, item) => sum + item.bytes, 0)
   function size(bytes: number) {
@@ -67,8 +76,12 @@
         : (bytes / MiB).toFixed(2) + ' ' + t('МиБ', 'MiB')
   }
   function limits(selection: Candidate[]) {
-    const full = [...files, ...selection]
-    if (full.length > 16)
+    const full = [...files, ...selection.filter((f) => !video(f))]
+    const count = selection.filter(video).length
+    if (count && (!vision || frames.some((n,i) => !Number.isFinite(n) || n > 604800000 || (i > 0 && n <= frames[i-1]))))
+      return reasons.video_times
+    if (count * frames.length + full.filter(isImage).length > 8) return reasons.image_limit
+    if (full.length + count * frames.length > 16)
       return t('В черновике допускается до 16 файлов.', 'A draft can include up to 16 files.')
     if (total(full) > 16 * MiB)
       return t('Общий размер вложений превышает 16 МиБ.', 'Total attachment size exceeds 16 MiB.')
@@ -80,6 +93,11 @@
   }
   let limit = $derived(limits(chosen))
   let reasons = $derived<Record<string, string>>({
+    video_times: t('Укажите секунды по возрастанию через пробел. Например, 0 2.5 10', 'Enter increasing times in seconds, e.g. 0 2.5 10'),
+    image_limit: t('До 8 изображений и кадров в сумме.', 'Up to 8 images and frames combined.'),
+    video_unavailable: t('Для извлечения кадров нужны FFmpeg и Bubblewrap.', 'Frame extraction requires FFmpeg and Bubblewrap.'),
+    video_frame_failed: t('Кадр недоступен. Проверьте длительность видео и выбранные секунды.', 'Cannot extract frame. Check video duration and timestamps.'),
+    video_timeout: t('Истекло время извлечения кадра.', 'Frame extraction timed out.'),
     duplicate: t('Повтор', 'Duplicate'),
     hidden: t('Скрытый файл', 'Hidden file'),
     symlink: t('Символическая ссылка', 'Symbolic link'),
@@ -107,6 +125,7 @@
   }
   function clear() {
     paths = search = error = ''
+    seconds = '0'
     selected = []
     preview = undefined
     manual = false
@@ -150,7 +169,7 @@
       if (!current()) return
       preview = data
       // Only a file selected directly may start checked. A directory can expose hundreds of files.
-      selected = data.files.filter((f) => !f.from_folder && !isImage(f)).map((f) => f.path)
+      selected = data.files.filter((f) => !f.from_folder && (vision || !media(f))).map((f) => f.path)
       manual = false
       search = ''
     } catch (e) {
@@ -165,7 +184,8 @@
     attaching = saving = true
     error = ''
     try {
-      const data = await api<Attachment[]>('stage_attachment', { id: session, files: selection })
+      const uploads = selection.map((f) => video(f) ? { ...f, frames_ms: frames } : f)
+      const data = await api<Attachment[]>('stage_attachment', { id: session, files: uploads })
       if (!live || session !== id) return
       saving = false
       close()
@@ -253,6 +273,9 @@
         'Add files or select individual documents from a folder. Text from selected files will be included in the model request.',
       )}
     </p>
+    {#if vision}
+      <p class="sub">{t('Можно прикрепить изображения или выбрать кадры из MP4, MOV, MKV, AVI и WebM.', 'Attach images or select frames from MP4, MOV, MKV, AVI and WebM.')}</p>
+    {/if}
     <div class="row choices">
       <button onclick={() => inspect('files')} disabled={attaching}
         ><Files />{t('Выбрать файлы', 'Choose files')}</button
@@ -328,19 +351,20 @@
         <label class="row" class:selected={selected.includes(item.path)}>
           <input
             type="checkbox"
-            disabled={attaching}
+            disabled={attaching || (video(item) && !vision)}
             aria-label={item.path}
-            aria-describedby={isImage(item) ? 'image-notice' : undefined}
+            aria-describedby={media(item) && !vision ? 'image-notice' : undefined}
             checked={selected.includes(item.path)}
             onchange={(e) =>
               (selected = e.currentTarget.checked
                 ? [...selected, item.path]
                 : selected.filter((p) => p !== item.path))}
           />
-          {#if isImage(item)}<Image />{:else}<FileText />{/if}
+          {#if media(item)}<Image />{:else}<FileText />{/if}
           <span class="grow"
             ><bdi>{item.name}</bdi>
-            {#if isImage(item)}<strong>
+            {#if video(item)}<strong> · {t('Кадры видео', 'Video frames')}</strong>
+            {:else if isImage(item) && !vision}<strong>
                 · {t('Только для хранения в черновике', 'Draft storage only')}</strong
               >{/if}
             <small><bdi>{item.path}</bdi></small>
@@ -361,11 +385,18 @@
         </div>
       </details>
     {/if}
-    {#if preview.files.some(isImage) || files.some(isImage)}
+    {#if videos.length}
+      <label class="frame-picker">
+        <strong>{t('Кадры на отметках в секундах', 'Frame times in seconds')}</strong>
+        <input bind:value={seconds} disabled={attaching} placeholder="0 2.5 10" maxlength="128" />
+        <span class="sub">{t('До 8 кадров. Укажите секунды через пробел для каждого выбранного видео. В чат попадут JPEG с отметками времени, без звука.', 'Up to 8 frames. Space-separated seconds apply to each selected video. The chat receives timestamped JPEGs without audio.')}</span>
+      </label>
+    {/if}
+    {#if !vision && (preview.files.some(media) || files.some(isImage))}
       <p class="warning" id="image-notice">
         {t(
-          'Для хранения отметьте изображения. Без Vision они блокируют отправку всего сообщения.',
-          'Select images to store them. Without Vision, they block sending the entire message.',
+          'vortaLLum сохраняет изображения только в черновике. Для просмотра картинок и видео выберите модель с проектором.',
+          'vortaLLum keeps images in the draft only. Remove them to send the message.',
         )}
       </p>
     {/if}
@@ -379,17 +410,21 @@
           <LoaderCircle class="spin" />{saving ? t('Сохранение…', 'Saving…') : t('Проверка…', 'Checking…')}
         </div>
       {:else if preview}{t('Выбрано', 'Selected')}
-        {chosen.length} / {preview.files.length} · {size(total(chosen))}{/if}
+        {chosen.length} / {preview.files.length} · {#if videos.length}{t('Кадров', 'Frames')} · {videos.length * frames.length}{:else}{size(total(chosen))}{/if}{/if}
     </div>
     <button onclick={close} disabled={saving}>{t('Отмена', 'Cancel')}</button>
     {#if preview}
       <button onclick={clear} disabled={attaching}>{t('Назад', 'Back')}</button>
-      {#if withImages || imagesOnly}
+      {#if vision}
+        <button class="primary" onclick={() => stage(chosen)} disabled={!chosen.length || !!limit || attaching || busy}>
+          {videos.length ? t('Извлечь и прикрепить', 'Extract and attach') : t('Прикрепить', 'Attach')}
+        </button>
+      {:else if withImages || imagesOnly}
         <button onclick={() => stage(chosen)} disabled={!chosen.length || !!limit || attaching || busy}
           >{t('Сохранить в черновике', 'Save in draft')}</button
         >
       {/if}
-      {#if !imagesOnly && (!withImages || textFiles.length)}
+      {#if !vision && !imagesOnly && (!withImages || textFiles.length)}
         <button
           class="primary"
           onclick={() => stage(textFiles)}
@@ -410,6 +445,7 @@
 </dialog>
 
 <style>
+  .frame-picker { display: grid; gap: 6px; padding: 8px; background: var(--surface-1); border-radius: 8px }
   button.attach {
     background: var(--surface-1);
     border-color: var(--border-1);

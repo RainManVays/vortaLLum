@@ -72,42 +72,35 @@
   const levels = $derived([
     {
       value: 'ask_each',
-      name: 'Ask',
+      name: 'Ask for approval',
       short: t('Спрашивать', 'Ask'),
       text: t(
-        'Спрашивать перед вызовом с учётом сохранённых разрешений.',
-        'Ask before each call unless permission was saved.',
-      ),
-    },
-    {
-      value: 'read',
-      name: t('Чтение папки', 'Read folder'),
-      short: t('Чтение папки', 'Read folder'),
-      text: t(
-        'Читать файлы и искать по всей папке автоматически. Для остальных действий действует Ask.',
-        'Read and search the folder automatically. Other actions follow Ask.',
+        'Запрашивать разрешение на каждый вызов с учётом сохранённых разрешений.',
+        'Ask before each call unless a permission was saved.',
       ),
     },
     {
       value: 'approve',
-      name: 'Approve',
-      short: t('Автоправки', 'Auto-edit'),
+      name: 'Approve for me',
+      short: t('Автосогласование', 'Auto'),
       text: t(
-        'Разрешить чтение, поиск и правки в папке проекта. Для команд и сети действуют правила Ask.',
-        'Allow reads, searches and edits in the project folder. Use Ask for commands and web tools.',
+        'Чтение и точечные правки в проекте автоматически. Запрашивать подтверждение для перезаписи, команд и сети.',
+        'Read and edit project files automatically. Ask for overwrites, commands and network requests.',
       ),
     },
     {
-      value: 'full',
+      value: 'host',
       name: 'Full access',
       short: t('Полный доступ', 'Full access'),
       text: t(
-        'Разрешить все включённые инструменты, включая команды в песочнице и сетевые запросы.',
-        'Allow all enabled tools, including sandboxed commands and web requests.',
+        'Команды с правами пользователя. Файлы компьютера и сеть. Рискованные действия подтверждаются отдельно.',
+        'Run as your user with computer and network access. Review risky actions individually.',
       ),
     },
   ] as const)
-  let current = $derived(levels.find((level) => level.value === policy) ?? levels[0])
+  let current = $derived(levels.find((level) => level.value === policy) ?? (policy === 'full'
+    ? {name: 'Sandbox', short: t('Все в песочнице','Sandbox'), text: t('Прежний режим. Команды работают в песочнице.', 'Legacy mode. Commands run in the sandbox.')}
+    : {name:'Ask', short: t('Чтение папки','Read folder'), text: t('Чтение разрешено в этом чате.', 'Reads allowed in this chat.')}))
   const label = $derived(t('Права агента', 'Agent permissions'))
 
   const modeName = $derived(current.short === current.name ? current.name : current.name + ' · ' + current.short)
@@ -134,7 +127,7 @@
   }
 
   function choose(next: Policy) {
-    if (next === 'full' && policy !== 'full' && !confirmFull) {
+    if (next === 'host' && policy !== 'host' && !confirmFull) {
       confirmFull = true
       tick().then(() => {
         if (menu.open && confirmFull) cancel?.focus()
@@ -150,7 +143,7 @@
   type="button"
   bind:this={trigger}
   class="access"
-  class:full={policy === 'full'}
+  class:full={policy === 'host'}
   class:approve={policy === 'approve'}
   {disabled}
   aria-label={[label, modeName, summary].join(' · ')}
@@ -158,7 +151,7 @@
   aria-haspopup="dialog"
   onclick={open}
 >
-  {#if policy === 'full'}<ShieldAlert />{:else}<Shield />{/if}
+  {#if policy === 'host'}<ShieldAlert />{:else}<Shield />{/if}
   <span>{current.short}{#if !workspaceChanged}
       {#if failed} · !{:else if !grants} · …{:else if count}
         · <span class="count">{t('Сохранено', 'Saved')} </span>{count}
@@ -183,13 +176,13 @@
     >
     <p>
       {t(
-        'Агент сможет менять файлы, запускать код в песочнице и отправлять данные через включённые сетевые инструменты без подтверждения. Командам видны и скрытые файлы проекта. Режим сохранится после перезапуска.',
-        'The agent can edit files, run sandboxed code and send data through enabled web tools without asking. Commands can read hidden project files. This setting persists after restart.',
+        'Включённые Bash, Python и свои команды смогут читать и менять файлы за пределами проекта и обращаться к сети с правами вашей учётной записи. Выберите нужные инструменты в разделе «Права и инструменты». Обычные действия выполняются сразу. Для распознанных рисков потребуется разовое подтверждение. Проверка может пропустить опасную команду. Режим сохранится в этом чате после перезапуска.',
+        'Enabled Bash, Python and custom commands can read and change files outside the project and access the network as your user. Select the tools you need in Permissions & tools. Routine actions run immediately. Detected risks require one-time approval. Detection can miss dangerous commands. This setting persists in this chat across restarts.',
       )}
     </p>
     <footer>
       <button type="button" bind:this={cancel} onclick={() => menu.close()}>{t('Отмена', 'Cancel')}</button>
-      <button type="button" class="full" onclick={() => choose('full')}
+      <button type="button" class="full" onclick={() => choose('host')}
         >{t('Включить Full access', 'Enable Full access')}</button
       >
     </footer>
@@ -201,13 +194,8 @@
       </button>
       {#if showGrants}<ToolGrants {t} id={chatId} busy={disabled} {grants} {workspace} />{/if}
     {/if}
-    {#if policy === 'read'}
-      <p class="sub">
-        {t(
-          'Чтобы отключить автоматическое чтение, выберите Ask и отзовите разрешения на чтение.',
-          'To stop automatic reading, choose Ask and revoke saved read permissions.',
-        )}
-      </p>
+    {#if policy === 'full' || policy === 'read'}
+      <p class="sub">{current.short} · {current.text}</p>
     {/if}
     {#each levels as level}
       <button
@@ -217,7 +205,7 @@
         aria-pressed={current === level}
         onclick={() => choose(level.value)}
       >
-        <span class="row" class:full={level.value === 'full'}>
+        <span class="row" class:full={level.value === 'host'}>
           <span>{level.name}</span>
           {#if level.short !== level.name}<span class="sub">{level.short}</span>{/if}
           {#if current === level}<Check />{/if}
@@ -225,6 +213,7 @@
         <span class="sub">{level.text}</span>
       </button>
     {/each}
+    <p class="sub">{t('В проекте простые ls и cat могут пройти через встроенное чтение. В Full access команды работают напрямую.', 'In a project, simple ls and cat can use built-in readers. In Full access commands run directly.')}</p>
   {/if}
 </dialog>
 

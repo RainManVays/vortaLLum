@@ -1,7 +1,15 @@
 <script lang="ts">
   import { resultKeys } from './resultKeys'
   const searchKeys = resultKeys('.list button[data-result]')
-  import { changePlan } from './changes'
+  import {
+    changePlan,
+    logLimits,
+    policyName,
+    searchSettings,
+    setting,
+    validLimit,
+    type Change,
+  } from './changes'
   import { onMount, tick } from 'svelte'
   import { onDrag } from './drag'
   import {
@@ -25,7 +33,7 @@
     FileText,
   } from 'lucide-svelte'
   import type { Settings, Model, Status, Profiles, CustomTool } from './contract'
-  import { api, engineName, modeName, modelName, memory, profileChanged } from './backend'
+  import { api, engineName, modeName, modelName, memory, projector, setVisionOverride, profileChanged } from './backend'
   import { info, type T, type Field } from './help'
   import Row from './Row.svelte'
   import FontSettings from './FontSettings.svelte'
@@ -39,6 +47,7 @@
   import About from './About.svelte'
   import AccessMode from './AccessMode.svelte'
   import ToolManager from './ToolManager.svelte'
+  import Projector from './Projector.svelte'
   import ProfileSource from './ProfileSource.svelte'
   import PromptLibrary from './PromptLibrary.svelte'
   import { copy } from './markdown'
@@ -46,7 +55,12 @@
   let {
     t,
     chatId,
+    chatTitle,
+    ondiscard,
+    onmodels,
+    refresh,
     visible,
+    locked,
     modelsPage,
     draft = $bindable(),
     saved,
@@ -55,6 +69,9 @@
     savedProfiles,
     toolNames,
     catalog,
+    catalogRoot,
+    catalogError,
+    presets,
     onscan,
     status,
     stateName,
@@ -70,7 +87,12 @@
   }: {
     t: T
     chatId: string
+    chatTitle: string
+    ondiscard: () => void
+    onmodels: () => void
+    refresh: () => Promise<void>
     visible: boolean
+    locked: boolean
     modelsPage: boolean
     draft: Settings
     saved: Settings
@@ -79,6 +101,9 @@
     savedProfiles: Profiles
     toolNames: string[]
     catalog: Model[]
+    catalogRoot?: string
+    catalogError?: string
+    presets: Record<string, Pick<Model, 'recommended' | 'context_train'>>
     onscan: (root: string, models: Model[]) => void
     status: Status
     trace: boolean
@@ -86,7 +111,7 @@
     onsetup: () => void
     busy: boolean
     deferrable: boolean
-    onapply: (load: boolean, selection: Settings) => void
+    onapply: (load: boolean, selection: Settings, action?: 'chat' | 'stay' | 'leave') => void
     oncancel: () => void
     onunload: () => void
     onerror: (msg: string) => void
@@ -128,9 +153,14 @@
     section = visible ? initial : 'chat'
     if (!visible) {
       visit++
+      query = ''
+      scanError = undefined
+      undo = {}
+      workspaceCheck = undefined
       common = false
-      scanning = checking = false
-      hardware = undefined
+      scanningPath = undefined
+      checking = false
+      hardware = measured = undefined
       for (const modal of form.querySelectorAll<HTMLDialogElement>('dialog[open]')) modal.close()
     } else {
       for (const panel of form.querySelectorAll('aside, .model-detail')) panel.scrollTo(0, 0)
@@ -142,41 +172,32 @@
   let search = $state('')
   let byPreset = $derived(new Map(catalog.map((m) => [m.id, m])))
   let selected = $derived(byPreset.get(draft.preset))
+  const metadata = (id: string) => byPreset.get(id) ?? presets[id]
   function presetName(id: string) {
     return modelName(byPreset.get(id), id)
   }
   let loaded = $derived(status.preset && (status.pid || status.state === 'ready') ? status.preset : '')
-  let globalChanges = $derived(JSON.stringify(savedProfiles.common) !== JSON.stringify(profiles.common))
-  let editedModels = $derived(
-    [...new Set([...Object.keys(profiles.overrides), ...Object.keys(savedProfiles.overrides)])].filter(
-      (id) => JSON.stringify(savedProfiles.overrides[id]) !== JSON.stringify(profiles.overrides[id]),
-    ),
-  )
   let active = $derived(
     status.state === 'ready' &&
       status.preset === draft.preset &&
       status.engine === draft.engine &&
       !profileChanged(saved, draft),
   )
-  let changed = $derived(
-    (modelsPage && saved.preset !== draft.preset) ||
-      saved.workspace !== draft.workspace ||
-      saved.policy !== draft.policy ||
-      saved.agent !== draft.agent ||
-      JSON.stringify(profiles) !== JSON.stringify(savedProfiles),
-  )
   let common = $state(false)
   let base = $derived({ ...defaults, ...profiles.common })
   let edit = $derived(common ? base : draft)
-  let contextLimit = $derived(common ? 262144 : Math.min(selected?.context_train ?? 262144, 262144))
+  let contextLimit = $derived(
+    common ? 262144 : Math.min(metadata(draft.preset)?.context_train ?? 262144, 262144),
+  )
   let overrides = $derived(profiles.overrides[draft.preset] ?? {})
   let count = $derived(Object.keys(overrides).length)
+  function inherited(preset: string, common: Partial<Settings>) {
+    return { ...defaults, ...common, ...metadata(preset)?.recommended }
+  }
   function effective(preset = draft.preset): Settings {
     const { agent, policy, workspace } = draft
     return {
-      ...defaults,
-      ...profiles.common,
-      ...byPreset.get(preset)?.recommended,
+      ...inherited(preset, profiles.common),
       ...profiles.overrides[preset],
       preset,
       agent,
@@ -189,6 +210,10 @@
     else profiles.overrides = { ...profiles.overrides, [draft.preset]: { ...overrides, [key]: value } }
     draft = effective()
   }
+  function setVision(id: string, key: 'vision_mode' | 'projector_file', value: string) {
+    setVisionOverride(profiles, defaults, catalog, id, key, value)
+    draft = effective()
+  }
   function reset(key?: keyof Settings) {
     const value = key ? { ...overrides } : {}
     if (key) delete value[key]
@@ -197,6 +222,26 @@
     if (Object.keys(value).length) all[draft.preset] = value
     else delete all[draft.preset]
     profiles.overrides = all
+    draft = effective()
+  }
+  let undo = $state<Record<string, Partial<Settings>>>({})
+  let resetDialog: HTMLDialogElement
+  function resetAll() {
+    undo[draft.preset] = $state.snapshot(overrides)
+    reset()
+    resetDialog.close()
+  }
+  function restoreProfile() {
+    profiles.overrides[draft.preset] = { ...undo[draft.preset], ...overrides }
+    delete undo[draft.preset]
+    draft = effective()
+  }
+  const appearance = ['theme', 'chat_font_size', 'ui_font_size'] as const
+  function restoreAppearance() {
+    for (const key of appearance) {
+      if (key in savedProfiles.common) Object.assign(profiles.common, { [key]: savedProfiles.common[key] })
+      else delete profiles.common[key]
+    }
     draft = effective()
   }
   let customTools = $derived(profiles.tools_catalog ?? [])
@@ -209,25 +254,51 @@
   function changeCatalog(tools: CustomTool[], removed?: string) {
     profiles.tools_catalog = tools
     if (removed) {
+      for (const previous of Object.values(undo)) {
+        if (previous.tools) previous.tools = previous.tools.filter((name) => name !== removed)
+      }
       for (const profile of [profiles.common, ...Object.values(profiles.overrides)]) {
         if (profile.tools?.includes(removed)) profile.tools = profile.tools.filter((name) => name !== removed)
       }
       draft = effective()
     }
   }
-  let scanning = $state(false)
+  let scanningPath = $state<string>()
+  const scanning = $derived(scanningPath === draft.models_root)
+  let scanError = $state<{ root: string; message: string }>()
+  let scanToken = 0
   let tabs = $derived([
     ['chat', t('Контекст и ответ', 'Context & reply'), MessageSquare],
-    ['prompts', t('Промпты', 'Prompts'), BookOpen],
+    ['prompts', t('Инструкции и промпты', 'Instructions & prompts'), BookOpen],
     ['model', t('Папка моделей', 'Model folder'), Database],
     ['memory', t('Движок и память', 'Engine & memory'), Cpu],
-    ['agent', t('Агент и доступ', 'Agent & access'), ShieldCheck],
+    ['agent', t('Права и инструменты', 'Permissions & tools'), ShieldCheck],
     ['skills', t('Скиллы', 'Skills'), Library],
-    ['view', t('Внешний вид', 'Appearance'), Palette],
+    ['view', t('Язык и оформление', 'Language & appearance'), Palette],
     ['metrics', t('Диагностика', 'Diagnostics'), Activity],
     ['logging', t('Журналы', 'Logs'), FileText],
     ['about', t('О приложении', 'About'), Info],
   ] as const)
+  const groups = $derived<[string, string[]][]>([
+    [t('Приложение', 'Application'), ['view', 'about']],
+    [t('Модели и ответы', 'Models & replies'), ['chat', 'prompts', 'model', 'memory']],
+    [t('Агент', 'Agent'), ['agent', 'skills']],
+    [t('Поддержка', 'Support'), ['metrics', 'logging']],
+  ])
+  let query = $state('')
+  const settingsKeys = resultKeys('aside button.match')
+  const results = $derived.by(() => {
+    const term = query.trim().toLowerCase()
+    if (!term) return []
+    const titles = tabs
+      .filter(([id, label]) => {
+        const extra =
+          id === 'metrics' ? 'отчёт отчет поддержка report support' : id === 'about' ? 'версия version' : ''
+        return (label + ' ' + extra).toLowerCase().includes(term)
+      })
+      .map(([section, label]) => ({ section, label, field: undefined }))
+    return [...searchSettings(t, term), ...titles]
+  })
   let hardware = $state<Hardware>()
   let measured = $state<Date>()
   let checking = $state(false)
@@ -244,7 +315,10 @@
     const here = visit
     checking = true
     try {
-      const result = await api<Hardware>('hardware')
+      const [result] = await Promise.all([
+        api<Hardware>('hardware'),
+        section === 'metrics' ? refresh() : undefined,
+      ])
       if (!closed && here === visit) {
         hardware = result
         measured = new Date()
@@ -270,14 +344,16 @@
   $effect(() => {
     estimate = undefined
     if (!visible) return
-    const bytes = selected?.bytes
     const config = $state.snapshot(modelsPage ? draft : edit)
+    const include = config.vision_mode !== 'off'
+    const bytes = selected?.bytes
+    const projector_bytes = include && selected ? projector(selected, config)?.bytes ?? 0 : 0
     const hw = hardware
     if (!hw || !bytes || config.engine === 'demo' || (!modelsPage && section !== 'memory')) return
     let stale = false
     const timer = setTimeout(
       () =>
-        api<Estimate>('estimate_memory', { bytes, settings: config, hardware: hw })
+        api<Estimate>('estimate_memory', { bytes, projector_bytes, settings: config, hardware: hw })
           .then((value) => {
             if (!stale) estimate = value
           })
@@ -296,13 +372,13 @@
     update('threads_auto', automatic)
   }
   function validate(value: Settings, preset?: string) {
-    const model = preset ? byPreset.get(preset) : undefined
+    const model = preset ? metadata(preset) : undefined
     const issue = (section: string, field: Field, range: string) => ({
       preset,
       section,
       field,
       range,
-      scope: preset ? presetName(preset) : t('Общие', 'Global'),
+      scope: preset ? presetName(preset) : t('Значения по умолчанию', 'Defaults'),
       label: info(t, field).label,
     })
     for (const [k, min, max, integer] of sampling) {
@@ -319,6 +395,7 @@
     if (!valid(value.context, 512, limit)) return issue('chat', 'context', '512–' + limit)
     if (!valid(value.max_tokens, 1, value.context - 1))
       return issue('chat', 'max_tokens', '1–' + (value.context - 1))
+    if (!valid(value.round_limit, 1, 128)) return issue('agent', 'round_limit', '1–128')
     if (!valid(value.threads, 1, threads)) return issue('memory', 'threads', '1–' + threads)
     const card = selectedCard(value.gpu_id)
     const vram = value.mode === 'hybrid' && value.engine !== 'demo' ? (card?.total_mib ?? 1048576) : 1048576
@@ -356,11 +433,31 @@
     ['seed', -1, 4294967295, true],
   ] as const
   let problems = $derived.by(() => {
+    const log = profiles.logging
+    if (log) {
+      for (const key of ['size_mib', 'files'] as const) {
+        if (validLimit(key, log[key])) continue
+        const field = `logging.${key}` as const
+        return {
+          section: 'logging',
+          preset: undefined,
+          field,
+          scope: t('Журналы', 'Logs'),
+          label: info(t, field).label,
+          range: '1–' + logLimits[key],
+        }
+      }
+    }
     const general = validate(base)
     if (general) return general
     // A rescan can hide a preset that still has unsaved changes.
-    const presets = new Set([...catalog.map((m) => m.id), ...Object.keys(profiles.overrides), draft.preset])
-    for (const id of presets) {
+    const ids = new Set([
+      ...Object.keys(presets),
+      ...catalog.map((m) => m.id),
+      ...Object.keys(profiles.overrides),
+      draft.preset,
+    ])
+    for (const id of ids) {
       const problem = validate(effective(id), id)
       if (problem) return problem
     }
@@ -390,7 +487,12 @@
   }
   $effect(() => {
     if (!problems || !visible || (!modelsPage && problems.section !== section)) return
-    if (problems.preset ? common || draft.preset !== problems.preset : !common) return
+    if (
+      problems.section !== 'logging' &&
+      problems.section !== 'model' &&
+      (problems.preset ? common || draft.preset !== problems.preset : !common)
+    )
+      return
     void extra
     const field = errorField(problems.field)
     if (!field) return
@@ -401,39 +503,127 @@
       field.removeAttribute('aria-errormessage')
     }
   })
-  async function correct() {
+  function correct() {
     if (!problems) return
     const { preset, field, section: target } = problems
-    if (preset) draft = effective(preset)
-    common = !preset
     if (modelsPage) {
       search = ''
       issuesOnly = false
-      if (editor) editor.open = true
-    } else section = target
-    await tick()
-    if (!errorField(field) && Object.hasOwn(inactiveKeys, field)) {
-      extra = field as keyof typeof inactiveKeys
-      await tick()
     }
-    const control = errorField(field)
-    control?.focus({ preventScroll: true })
-    control?.scrollIntoView({ block: 'center' })
+    return jump(target, field, { preset })
   }
   let selection = $derived(modelsPage ? draft : effective(saved.preset))
-  let plan = $derived(changePlan(t, saved, selection, savedProfiles, profiles, deferrable))
+  let plan = $derived(
+    changePlan(t, saved, selection, savedProfiles, profiles, deferrable, presetName, inherited),
+  )
+  const changed = $derived(plan.length > 0)
   let blocked = $derived(
     (busy && (!deferrable || !changed)) ||
       !!problems ||
       (modelsPage && draft.engine !== 'demo' && !selected?.available),
   )
-  let effectText = $derived(
-    plan.length
-      ? plan[0].when + ' · ' + plan[0].fields
-      : changed
-        ? t('Профиль обновится', 'Profile will be updated')
-        : t('Изменений нет', 'No changes'),
+  let review: HTMLDialogElement
+  let leaving = $state(false)
+  const accessChanged = $derived(
+    saved.policy !== draft.policy ||
+      saved.agent !== draft.agent ||
+      saved.workspace !== draft.workspace ||
+      (selection.policy !== 'ask_each' && selection.tools.some((name) => !saved.tools.includes(name))),
   )
+  function showPlan(exit = false) {
+    leaving = exit
+    review.showModal()
+    review.scrollTop = 0
+    review.querySelector('.entries')?.scrollTo(0, 0)
+  }
+  export function confirmExit() {
+    if (!changed) return false
+    showPlan(true)
+    return true
+  }
+  export function submit(action: 'chat' | 'stay' | 'leave' = 'chat') {
+    if (!visible) return
+    review.close()
+    if (problems) void correct()
+    else if (!blocked && (changed || modelsPage) && form.reportValidity()) onapply(false, selection, action)
+  }
+  export function applied() {
+    undo = {}
+    draft = effective()
+  }
+  let advanced = $state(false)
+  onMount(() => {
+    try {
+      advanced = localStorage.getItem('advanced-generation') === 'true'
+    } catch {
+      /* Storage can be disabled by the webview. */
+    }
+  })
+  function rememberAdvanced(open: boolean) {
+    try {
+      localStorage.setItem('advanced-generation', String(open))
+    } catch {
+      /* Keep the in-memory preference. */
+    }
+  }
+  async function jump(target: string, field?: Field, row?: Pick<Change, 'preset'>) {
+    review.close()
+    query = ''
+    if (row?.preset) {
+      draft = effective(row.preset)
+      common = false
+    } else if (
+      row &&
+      field &&
+      !['agent.enabled', 'agent.policy', 'agent.workspace', 'preset'].includes(field) &&
+      ['memory', 'chat', 'prompts', 'agent'].includes(target)
+    )
+      common = true
+    if (!modelsPage) section = target
+    else if (editor && field !== 'preset') editor.open = true
+    if (sampling.some(([key]) => key === field)) advanced = true
+    await tick()
+    const find = (key?: Field) => form.querySelector<HTMLElement>('.model-detail [data-field="' + key + '"]')
+    if (field && !find(field) && Object.hasOwn(inactiveKeys, field)) {
+      extra = field as keyof typeof inactiveKeys
+      await tick()
+    }
+    const help =
+      find(field === 'threads_auto' ? 'threads' : field) ??
+      (target === 'memory' && field ? (find(field === 'gpu_id' ? 'mode' : 'engine') ?? find('engine')) : null)
+    const group = help?.closest('.field, [role=group]')
+    const control =
+      field === 'skills.roots'
+        ? group?.querySelector<HTMLElement>('input')
+        : field === 'agent.policy'
+          ? form.querySelector<HTMLElement>('.model-detail button.access')
+          : field === 'agent.tool'
+            ? form.querySelector<HTMLElement>('.manage input')
+            : field === 'preset'
+              ? form.querySelector<HTMLElement>('.list [aria-current]')
+              : !field && target === 'prompts'
+                ? form.querySelector<HTMLElement>('.library select')
+                : (group?.querySelector<HTMLElement>(
+                    '.control input, .control textarea, .control select, .control button:not(.help), input[type=checkbox]',
+                  ) ?? help)
+    const focus = control ?? form.querySelector<HTMLElement>('.model-detail')
+    focus?.focus({ preventScroll: true })
+    if (focus?.matches('.model-detail')) focus.scrollTop = 0
+    else focus?.scrollIntoView({ block: 'center' })
+  }
+  let workspaceCheck = $state<{ path: string; ok: boolean }>()
+  async function checkWorkspace() {
+    const path = draft.workspace
+    const here = visit
+    if (!path) return
+    workspaceCheck = undefined
+    try {
+      await api('check_workspace', { workspace: path })
+      if (!closed && here === visit && draft.workspace === path) workspaceCheck = { path, ok: true }
+    } catch {
+      if (!closed && here === visit && draft.workspace === path) workspaceCheck = { path, ok: false }
+    }
+  }
   async function pick(key: 'workspace' | 'models_root') {
     const here = visit
     try {
@@ -451,25 +641,30 @@
     }
   }
   async function scan() {
-    if (scanning || closed || !visible) return
+    if (closed || !visible || !draft.models_root.trim()) return
+    const token = ++scanToken
+    scanError = undefined
     const here = visit
     const root = draft.models_root
-    scanning = true
+    scanningPath = root
     try {
       const results = await api<Model[]>('scan_models', { root })
-      if (closed || here !== visit || root !== draft.models_root) return
+      if (closed || here !== visit || token !== scanToken || root !== draft.models_root) return
       onscan(root, results)
       draft = effective()
     } catch (e) {
-      if (!closed && here === visit) onerror(String(e))
+      if (!closed && here === visit && token === scanToken && root === draft.models_root) {
+        if (modelsPage) onerror(String(e))
+        else scanError = { root, message: String(e) }
+      }
     } finally {
-      if (here === visit) scanning = false
+      if (here === visit && token === scanToken) scanningPath = undefined
     }
   }
   function select(model: Model) {
     draft = effective(model.id)
     common = false
-    document.querySelector('.model-detail')?.scrollTo(0, 0)
+    if (modelsPage) form.querySelector('.model-detail')?.scrollTo(0, 0)
   }
   async function configureBigMoe() {
     if (editor) editor.open = true
@@ -529,32 +724,58 @@
     <input
       type="text"
       class="grow"
+      onkeydown={(e) => {
+        if (e.key !== 'Enter' || e.isComposing) return
+        e.preventDefault()
+        if (!e.repeat && (key === 'workspace' || !scanning))
+          void (key === 'models_root' ? scan() : checkWorkspace())
+      }}
       placeholder={t('Абсолютный путь', 'Absolute path')}
       value={draft[key] ?? ''}
       oninput={(e) => {
         if (key === 'workspace') {
+          workspaceCheck = undefined
           draft.workspace = e.currentTarget.value || null
           draft.policy = 'ask_each'
         } else update('models_root', e.currentTarget.value, true)
       }}
     />
     <button type="button" onclick={() => pick(key)}><FolderOpen />{t('Выбрать', 'Browse')}</button>
+    {#if key === 'workspace' && workspaceCheck && workspaceCheck.path === draft.workspace}
+      <span role="status" class:error={!workspaceCheck.ok}
+        >{workspaceCheck.ok
+          ? t('Папка доступна', 'Folder available')
+          : t('Укажите доступную папку проекта.', 'Choose an accessible project folder.')}</span
+      >
+    {/if}
   </Row>
 {/snippet}
 {#snippet metrics()}
   <button type="button" disabled={checking} onclick={inspect}
-    ><RotateCw />{t('Обновить оборудование', 'Refresh hardware')}</button
+    ><RotateCw />{t('Обновить показатели', 'Refresh readings')}</button
   >
+  {#if measured}
+    <time class="sub" datetime={measured.toISOString()}
+      >{t('Замер', 'Measured')} · {measured.toLocaleTimeString(t('ru', 'en'))}</time
+    >
+  {/if}
+  {#if status.state === 'empty' || status.state === 'stopped'}
+    <div class="metric">
+      {stateName}
+      <button type="button" onclick={onmodels}
+        >{t('Выбрать и загрузить модель', 'Choose and load a model')}</button
+      >
+    </div>
+  {/if}
   <HardwareInfo {t} hw={hardware} />
-  {#each [[t('Состояние', 'State'), stateName], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM · RSS', memory(status.ram_mib, t)], ...(status.ram_limit_mib ? [[t('RAM группы сервера', 'Server group RAM'), memory(status.ram_charged_mib, t) + ' / ' + memory(status.ram_limit_mib, t)]] : []), ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)]] as pair}
-    <div class="metric"><span class="sub">{pair[0]}</span><span class="mono">{pair[1] ?? '—'}</span></div>
-  {/each}
-  <details class="sub">
-    <summary>{t('Код состояния', 'State code')}</summary><code>{status.state}</code>
-  </details>
-  <button type="button" class="plain" onclick={() => (section = 'about')}
-    >{t('Диагностический отчёт в разделе «О приложении»', 'Diagnostic report in About')}</button
-  >
+  {#if status.state !== 'empty' && status.state !== 'stopped'}
+    {#each [[t('Состояние', 'State'), stateName], [t('Движок', 'Engine'), status.engine ? engineName(status.engine, t) : '—'], [t('Версия', 'Version'), status.version], ['PID', status.pid], [t('Порт', 'Port'), status.port], [t('Модель', 'Model'), status.preset], [t('Контекст', 'Context'), status.n_ctx], ['RAM · RSS', memory(status.ram_mib, t)], ...(status.ram_limit_mib ? [[t('RAM группы сервера', 'Server group RAM'), memory(status.ram_charged_mib, t) + ' / ' + memory(status.ram_limit_mib, t)]] : []), ['VRAM', memory(status.vram_mib, t)], [t('Пик VRAM', 'VRAM peak'), memory(status.peak_vram_mib, t)]] as pair}
+      <div class="metric"><span class="sub">{pair[0]}</span><span class="mono">{pair[1] ?? '—'}</span></div>
+    {/each}
+    <details class="sub">
+      <summary>{t('Код состояния', 'State code')}</summary><code>{status.state}</code>
+    </details>
+  {/if}
   {#if status.engine === 'bigmoe'}
     <div class="metric">
       <span class="sub">{t('Подгрузка экспертов', 'Expert streaming')}</span>
@@ -597,26 +818,20 @@
 
 {#snippet scope()}
   <div class="scope panel">
-    <strong
-      >{common
-        ? t('Для всех моделей', 'All models')
-        : t('Профиль', 'Profile') + ' · ' + presetName(draft.preset)}</strong
-    >
     <div class="row scope-controls" role="group" aria-label={t('Профиль', 'Profile')}>
       {@render choices(
         [
-          ['model', t('Для модели', 'This model')],
-          ['common', t('Общие', 'Global')],
+          ['model', t('Профиль модели', 'Model profile')],
+          ['common', t('Значения по умолчанию', 'Defaults')],
         ],
         common ? 'common' : 'model',
         (v) => (common = v === 'common'),
       )}
-      {#if !modelsPage}
+      {#if !modelsPage && !common}
         <select
           class="grow"
           aria-label={t('Модель', 'Model')}
           value={draft.preset}
-          disabled={common}
           onchange={(e) => {
             const model = catalog.find((m) => m.id === e.currentTarget.value)
             if (model) select(model)
@@ -632,22 +847,29 @@
         <button
           type="button"
           class="plain"
-          onclick={() => reset()}
+          onclick={() => resetDialog.showModal()}
           title={t('Убрать все индивидуальные настройки модели', 'Clear all overrides for this model')}
-          ><RotateCw />{t('Сбросить профиль', 'Reset profile')} · {count}</button
+          ><RotateCw />{t('Сбросить весь профиль', 'Reset entire profile')} · {count}</button
+        >
+      {/if}
+      {#if !common && undo[draft.preset]}
+        <button type="button" class="plain" onclick={restoreProfile}
+          >{t('Вернуть профиль', 'Restore profile')}</button
         >
       {/if}
     </div>
     <p class="sub">
-      {common
-        ? t(
-            'Общие значения действуют для всех моделей. Настройки из конфига и индивидуальные значения имеют приоритет.',
-            'Global settings apply across models. Preset recommendations and model overrides take precedence.',
-          )
-        : t(
-            'Модель получает общие значения и рекомендации из конфига. Ваши правки для этого пресета действуют во всех диалогах.',
-            'Models inherit global defaults and preset recommendations. Your changes apply to this preset across conversations.',
-          )}
+      {#if common}
+        {t(
+          'Действуют для полей без собственных настроек модели.',
+          'Used when the model has no recommendation or override.',
+        )}
+      {:else}
+        {t('Во всех чатах с этой моделью', 'All chats using this model')}
+        {#if !modelsPage && draft.preset !== saved.preset}
+          · {t('В этом чате останется', 'This chat keeps')} {presetName(saved.preset)}
+        {/if}
+      {/if}
     </p>
   </div>
 {/snippet}
@@ -656,7 +878,7 @@
     {t}
     {profiles}
     {base}
-    model={selected}
+    model={metadata(draft.preset)}
     preset={draft.preset}
     {common}
     {setting}
@@ -665,6 +887,17 @@
   />
 {/snippet}
 {#snippet tools()}
+  <Row {t} field="round_limit" value={edit.round_limit} description>
+    <input
+      type="number"
+      min="1"
+      max="128"
+      required
+      value={edit.round_limit}
+      oninput={(e) => update('round_limit', e.currentTarget.valueAsNumber)}
+    />
+    {@render source('round_limit', 'round_limit')}
+  </Row>
   <h3>
     {t('Инструменты агента', 'Agent tools')} · {edit.tools.length} / {toolNames.length + customTools.length}
   </h3>
@@ -691,10 +924,15 @@
     ></textarea>
     {@render source('system', 'system_prompt')}
   </Row>
-  <PromptLibrary {t} bind:profiles text={edit.system} apply={(v) => update('system', v)} />
+  <PromptLibrary
+    {t}
+    saved={savedProfiles.prompts}
+    bind:profiles
+    text={edit.system}
+    apply={(v) => update('system', v)}
+  />
 {/snippet}
 {#snippet contextFields()}
-  <h3>{t('Контекстное окно', 'Context window')}</h3>
   <Row
     {t}
     field="context"
@@ -725,6 +963,29 @@
       {/each}
     </div>
     {@render source('context', 'context')}
+    {#if common}
+      {@const id = selection.preset}
+      {@const custom = profiles.overrides[id]?.context != null}
+      {@const recommended = metadata(id)?.recommended?.context != null}
+      <div class="outcome sub">
+        {t('Для', 'For')}
+        {presetName(id)} · <strong>{selection.context || '—'}</strong>
+        · {custom
+          ? t('Своё значение', 'Custom')
+          : recommended
+            ? t('Из настроек модели', 'Model recommendation')
+            : t('По умолчанию', 'Default')}
+        <button
+          type="button"
+          class="plain"
+          onclick={() => {
+            draft = effective(id)
+            common = false
+            tick().then(focusContext)
+          }}>{t('Изменить для', 'Edit for')} {presetName(id)}</button
+        >
+      </div>
+    {/if}
   </Row>
   <Row {t} field="max_tokens" value={edit.max_tokens}>
     <input
@@ -740,6 +1001,10 @@
   </Row>
   {#if edit.context > edit.max_tokens}
     <div class="note sub">
+      {t(
+        'Чем длиннее ответ, тем меньше места для истории и запроса.',
+        'Longer replies leave less space for history and input.',
+      )}
       <div class="split"><span></span><i style:width={(100 * edit.max_tokens) / edit.context + '%'}></i></div>
       {t('История, запрос и инструменты', 'History, input & tools')} ≤ {edit.context - edit.max_tokens} · {t(
         'Резерв ответа',
@@ -792,27 +1057,47 @@
     )}
     {@render source('thinking', 'reasoning')}
   </Row>
-  <p class="note sub">
-    {t(
-      'Пустое поле оставляет выбор движку. Ноль передаётся явно.',
-      'An empty field leaves the choice to the engine. Zero is passed explicitly.',
-    )}
-  </p>
-  {#each sampling as [k, min, max, integer]}
-    <Row {t} field={k} value={edit[k]}>
-      <input
-        type="number"
-        {min}
-        {max}
-        step={integer ? 1 : 'any'}
-        placeholder={t('Авто', 'Auto')}
-        value={edit[k] ?? ''}
-        oninput={(e) => update(k, e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)}
-      />
-      <code class="sub">{k}</code>
-      {@render source(k, k)}
-    </Row>
-  {/each}
+  <details class="advanced" bind:open={advanced} ontoggle={(e) => rememberAdvanced(e.currentTarget.open)}>
+    <summary>{t('Дополнительные параметры генерации', 'Advanced generation settings')}</summary>
+    <p class="note sub">
+      {t(
+        'Пустое поле оставляет выбор движку. Ноль передаётся явно.',
+        'An empty field leaves the choice to the engine. Zero is passed explicitly.',
+      )}
+    </p>
+    {#each sampling as [k, min, max, integer]}
+      <Row {t} field={k} value={edit[k]}>
+        <input
+          type="number"
+          {min}
+          {max}
+          step={integer ? 1 : 'any'}
+          placeholder={t('Авто', 'Auto')}
+          value={edit[k] ?? ''}
+          oninput={(e) => update(k, e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)}
+        />
+        <code class="sub">{k}</code>
+        {@render source(k, k)}
+      </Row>
+    {/each}
+  </details>
+{/snippet}
+{#snippet limitHint(value: number | null, expected: number | null | undefined)}
+  {#if value != null && Number.isFinite(value)}
+    <span class="sub"
+      >≈ {(value / 1024).toLocaleString(t('ru', 'en'), { maximumFractionDigits: 4 })} {t('ГиБ', 'GiB')}</span
+    >
+  {/if}
+  {#if expected != null}
+    <span class="sub">{t('Оценка', 'Estimate')} · {memory(expected, t)}</span>
+  {/if}
+  {#if value && value > 0 && (value < 1024 || (expected != null && value < expected))}
+    <span class="error" role="status">
+      {value < 1024
+        ? t('Проверьте единицы. Введено меньше 1 ГиБ.', 'Check units. The limit is below 1 GiB.')
+        : t('Лимит ниже оценки расхода памяти.', 'Limit is below estimated usage.')}
+    </span>
+  {/if}
 {/snippet}
 {#snippet engineFields()}
   {#if extra}
@@ -822,7 +1107,9 @@
       field={extra}
       value={edit[key]}
       description
-      details={t('Сохранённое значение для другого режима.', 'Stored value for another mode.')}
+      details={key === 'vram_target_mib'
+        ? t('Цель в МиБ действует в режиме «Гибрид».', 'Target in MiB applies in Hybrid mode.')
+        : t('Сохранённое значение для другого режима.', 'Stored value for another mode.')}
     >
       <input
         type="number"
@@ -834,6 +1121,7 @@
           else update(key, input.value === '' ? null : input.valueAsNumber)
         }}
       />
+      {#if key.endsWith('_mib')}{localized}{/if}
       {@render source(key, extra)}
     </Row>
   {/if}
@@ -896,6 +1184,7 @@
           update('ram_limit_mib', e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)}
       />
       {localized}
+      {@render limitHint(edit.ram_limit_mib, estimate?.ram_mib)}
       <div class="quick">
         {#each [4, 8, 16, 24, 32, 48, 64] as gib}
           {#if !hardware?.ram_total_mib || gib * 1024 <= hardware.ram_total_mib}
@@ -903,11 +1192,10 @@
               type="button"
               class="plain"
               class:current={edit.ram_limit_mib === gib * 1024}
-              onclick={() => update('ram_limit_mib', gib * 1024)}>{gib}</button
+              onclick={() => update('ram_limit_mib', gib * 1024)}>{gib} {t('ГиБ', 'GiB')}</button
             >
           {/if}
         {/each}
-        <span class="sub">{t('ГиБ', 'GiB')}</span>
       </div>
       {@render source('ram_limit_mib', 'ram_limit_mib')}
     </Row>
@@ -938,6 +1226,7 @@
           oninput={(e) => update('vram_target_mib', e.currentTarget.valueAsNumber)}
         />
         {localized}
+        {@render limitHint(edit.vram_target_mib, estimate?.vram_mib)}
         <div class="quick">
           {#each [4, 8, 10, 12, 16] as gib}
             <button
@@ -945,10 +1234,9 @@
               class="plain"
               disabled={gib * 1024 > vramMax}
               class:current={edit.vram_target_mib === gib * 1024}
-              onclick={() => update('vram_target_mib', gib * 1024)}>{gib}</button
+              onclick={() => update('vram_target_mib', gib * 1024)}>{gib} {t('ГиБ', 'GiB')}</button
             >
           {/each}
-          <span class="sub">{t('ГиБ', 'GiB')}</span>
         </div>
         {@render source('vram_target_mib', 'vram_target_mib')}
       </Row>
@@ -1054,18 +1342,37 @@
     {/if}
   {/if}
 {/snippet}
+{#snippet permissions()}
+  <button
+    type="button"
+    class="permissions"
+    onclick={() => jump('agent', modelsPage ? 'agent.tool' : 'agent.policy')}
+  >
+    <ShieldCheck />
+    <span class="grow">
+      <b title={(chatTitle || chatId) + ' · ' + (draft.workspace || t('Без папки', 'No folder'))}
+        >{chatTitle || chatId} · {draft.workspace || t('Без папки', 'No folder')}</b
+      >
+      {draft.agent ? t('Агент включён', 'Agent on') : t('Агент выключен', 'Agent off')}
+      · {policyName(t, saved.policy)}{saved.policy !== draft.policy
+        ? ' → ' + policyName(t, draft.policy)
+        : ''}
+      {#if draft.workspace !== saved.workspace}
+        · {t('Сохранённые разрешения сбросятся', 'Saved grants will be cleared')}{/if}
+      {#if draft.policy === 'host'}
+        · {t('Файлы компьютера и сеть. Рискованные действия требуют подтверждения.', 'Computer files and network. Risky actions need confirmation.')}
+      {:else if draft.policy === 'full'}
+        · {t('Все включённые инструменты без подтверждения', 'All enabled tools without confirmation')}{/if}
+    </span>
+  </button>
+{/snippet}
 <form
   id="profile-form"
   novalidate
   bind:this={form}
   hidden={!visible}
-  inert={!visible}
-  onsubmit={(e) => {
-    e.preventDefault()
-    if (!visible) return
-    if (problems) void correct()
-    else if (!blocked && (changed || modelsPage) && form.reportValidity()) onapply(false, selection)
-  }}
+  inert={!visible || locked}
+  onsubmit={(e) => e.preventDefault()}
 >
   <div class="profile" class:models={modelsPage}>
     <aside>
@@ -1122,6 +1429,7 @@
               {#if model.available}<Box />{:else}<TriangleAlert />{/if}
               <span class="grow">
                 <strong>{modelName(model, model.id)}</strong>
+                {#if model.projector}<small>{t('Изображения · Кадры видео','Images · Video frames')}</small>{/if}
                 {#if saved.preset === model.id}<small>{t('В этом чате', 'In this chat')}</small>{/if}
                 {#if status.state === 'ready' && loaded === model.id}<small>{t('Загружена', 'Loaded')}</small
                   >{/if}
@@ -1156,26 +1464,64 @@
           {/each}
         </div>
       {:else}
-        <h2>{t('Настройки', 'Settings')}</h2>
-        {#each tabs as [key, label, Icon]}
-          <button
-            type="button"
-            aria-current={section === key ? 'page' : undefined}
-            class:chosen={section === key}
-            onclick={() => (section = key)}><Icon />{label}</button
-          >
-        {/each}
+        <label class="search settings-search">
+          <Search />
+          <input
+            type="search"
+            aria-label={t('Поиск настроек', 'Search settings')}
+            placeholder={t('Поиск настроек', 'Search settings')}
+            bind:value={query}
+            onkeydown={(e) => {
+              if (e.key === 'Escape' && query) {
+                e.preventDefault()
+                query = ''
+              } else settingsKeys(e)
+            }}
+          />
+        </label>
+        {#if query.trim()}
+          {#each results as result}
+            <button
+              type="button"
+              class="match"
+              onkeydown={settingsKeys}
+              onclick={() => {
+                query = ''
+                void jump(result.section, result.field)
+              }}
+            >
+              <span
+                >{result.label}
+                {#if result.field}<small>{tabs.find(([id]) => id === result.section)?.[1]}</small>{/if}
+              </span>
+            </button>
+          {:else}
+            <p class="sub" role="status">{t('Совпадений нет', 'No matches')}</p>
+          {/each}
+        {:else}
+          {#each groups as [title, ids]}
+            <div class="group-title">{title}</div>
+            {#each tabs.filter(([id]) => ids.includes(id)) as [key, label, Icon]}
+              <button
+                type="button"
+                aria-current={section === key ? 'page' : undefined}
+                class:chosen={section === key}
+                onclick={() => (section = key)}><Icon />{label}</button
+              >
+            {/each}
+          {/each}
+        {/if}
       {/if}
     </aside>
     <div class="body">
-      <div class="model-detail" class:appearance={section === 'view' && !modelsPage}>
+      <div class="model-detail" tabindex="-1" class:appearance={section === 'view' && !modelsPage}>
         {#if modelsPage}
           <h1>{modelName(selected, draft.preset)}</h1>
           {#if selected}
             <div class="sub">
               {selected.architecture} · {t('Файлов', 'Files')}
               {selected.parts} · {memory(selected.bytes / 1048576, t)}
-              {selected.projector ? ' · mmproj' : ''}
+              · {selected.projector ? t('Текст · Изображения · Кадры видео','Text · Images · Video frames') : t('Текст','Text')}
               {selected.experts ? ' · ' + selected.experts + ' ' + t('экспертов', 'experts') : ''}
             </div>
             <details class="file-path sub">
@@ -1191,6 +1537,9 @@
                 >
               </div>
             </details>
+            {#if selected.projector || draft.projector_file}
+              <Projector {t} model={selected} config={draft} {status} change={(key,value) => setVision(draft.preset,key,value)} />
+            {/if}
             {#if selected.problem}<p class="error">{selected.problem}</p>{/if}
           {:else}
             <p class="sub">{t('Выберите доступный пресет', 'Select an available preset')}</p>
@@ -1267,6 +1616,18 @@
             />{/if}
           {#if ['chat', 'memory', 'prompts'].includes(section)}{@render scope()}{/if}
           {#if section === 'memory'}
+            {@render engineFields()}
+            <Row {t} field="idle_seconds" value={draft.idle_seconds}>
+              <input
+                type="number"
+                value={draft.idle_seconds}
+                oninput={(e) => update('idle_seconds', e.currentTarget.valueAsNumber, true)}
+                min="0"
+                max="86400"
+                required
+              />
+              {t('с · общий таймер для всех моделей', 's · shared by all models')}
+            </Row>
             <button
               type="button"
               disabled={busy || changed || status.state === 'loading'}
@@ -1303,18 +1664,6 @@
                 >
               </div>
             </dialog>
-            {@render engineFields()}
-            <Row {t} field="idle_seconds" value={draft.idle_seconds}>
-              <input
-                type="number"
-                value={draft.idle_seconds}
-                oninput={(e) => update('idle_seconds', e.currentTarget.valueAsNumber, true)}
-                min="0"
-                max="86400"
-                required
-              />
-              {t('с · общий таймер для всех моделей', 's · shared by all models')}
-            </Row>
           {:else if section === 'chat'}
             {@render contextFields()}
             {@render samplingFields()}
@@ -1322,12 +1671,54 @@
             {@render prompts()}
           {:else if section === 'model'}
             {@render pathField('models_root')}
-            <button type="button" disabled={scanning} onclick={scan}
+            <button type="button" disabled={scanning || !draft.models_root.trim()} onclick={scan}
               ><RotateCw class={scanning ? 'spin' : ''} />{t('Сканировать', 'Scan')}</button
             >
-            <p class="sub note">
-              {t('Доступные пресеты', 'Available presets')} · {catalog.filter((m) => m.available).length} / {catalog.length}
-            </p>
+            {@const failure =
+              scanError?.root === draft.models_root
+                ? scanError.message
+                : catalogRoot === draft.models_root
+                  ? catalogError
+                  : undefined}
+            <div class="note sub" role="status">
+              {#if scanning}
+                {t('Проверяем папку…', 'Checking folder…')}
+              {:else if failure}
+                <p class="error">
+                  {t(
+                    'Не удалось прочитать папку. Проверьте путь и права доступа.',
+                    'Cannot read folder. Check the path and permissions.',
+                  )}
+                  {failure}
+                </p>
+              {:else if !draft.models_root || catalogRoot !== draft.models_root}
+                {t('Папка ещё не проверена', 'Folder not checked yet')}
+              {:else if !catalog.length}
+                {t(
+                  'В этой папке модели не найдены. Проверьте наличие файлов GGUF.',
+                  'No models found in this folder. Check for GGUF files.',
+                )}
+              {:else}
+                {t('Доступные модели', 'Available models')} · {catalog.filter((m) => m.available).length} / {catalog.length}
+                <p>{t('Текст доступен всем моделям. Для изображений и кадров видео нужен проектор. Аудиовход недоступен.', 'All models accept text. Images and video frames require a projector. Audio input is unavailable.')}</p>
+                <ul class="vision-list">
+                  {#each catalog as model (model.id)}
+                    <li>
+                      <strong>{modelName(model, model.id)}</strong> · {model.path.split(/[\\/]/).pop()}
+                      {#if model.projector || effective(model.id).projector_file}
+                        <Projector {t} {model} config={effective(model.id)} {status} change={(key,value) => setVision(model.id,key,value)} />
+                      {:else if model.vision_capable}
+                        · {t('Текст · Для изображений нужен файл mmproj', 'Text · Images require an mmproj file')}
+                      {:else}
+                        · {t('Текст', 'Text')}
+                      {/if}
+                      {#if !model.available}
+                        · {model.problem || t('Недоступна', 'Unavailable')}{/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
           {:else if section === 'agent'}
             <h3>{t('Этот диалог', 'This chat')}</h3>
             <div class="row" role="group" aria-label={info(t, 'agent.enabled').label} data-help-trigger>
@@ -1351,7 +1742,11 @@
                 change={(policy) => (draft.policy = policy)}
               />
             </Row>
-            <h3>{t('Профиль инструментов', 'Tool profile')}</h3>
+            <h3>
+              {common
+                ? t('Инструменты по умолчанию', 'Default tools')
+                : t('Инструменты для ', 'Tools for ') + presetName(draft.preset)}
+            </h3>
             {@render scope()}
             {@render tools()}
           {:else if section === 'skills'}
@@ -1379,6 +1774,13 @@
                 (v) => update('theme', v, true),
               )}
             </Row>
+            <button
+              type="button"
+              class="plain"
+              disabled={!appearance.some((key) => draft[key] !== saved[key])}
+              onclick={restoreAppearance}
+              ><RotateCw />{t('Вернуть тему и шрифты', 'Restore theme and fonts')}</button
+            >
             <FontSettings {t} {draft} change={(field, value) => update(field, value, true)} />
           {:else if section === 'logging'}<Logging {t} bind:profiles />
           {:else if section === 'about'}
@@ -1396,27 +1798,24 @@
             · {t('Просмотр', 'Preview')} · <strong>{presetName(draft.preset)}</strong>
           </div>
         {/if}
-        {#if globalChanges || editedModels.length}
-          <div class="target sub">
-            {t('Сохранятся', 'Will save')} · {[
-              ...(globalChanges ? [t('Общие настройки', 'Global settings')] : []),
-              ...editedModels.map(presetName),
-            ].join(', ')}
-          </div>
-        {/if}
+        {#if accessChanged}{@render permissions()}{/if}
         {#if problems}
           <div class="grow sub error" role="alert">
             <button type="button" id="profile-issue" onclick={correct}>
               {t('Исправить', 'Fix')} · {problems.scope} · {problems.label} · {problems.range}
             </button>
           </div>
-        {:else if plan.length > 1}
-          <details class="grow sub plan">
-            <summary>{effectText} · +{plan.length - 1}</summary>
-            {#each plan.slice(1) as row}<div>{row.when} · {row.fields}</div>{/each}
-          </details>
-        {:else}<span class="grow sub">{effectText}</span>{/if}
-        <button type="button" onclick={oncancel}>{t('Отмена', 'Cancel')}</button>
+        {/if}
+        {#if changed}
+          <button type="button" class="plain review" aria-haspopup="dialog" onclick={() => showPlan()}>
+            {t('Изменения', 'Changes')} · {plan.length}
+          </button>
+        {/if}
+        {#if changed || modelsPage}
+          <button type="button" onclick={oncancel}
+            >{changed ? t('Отменить все изменения', 'Cancel all changes') : t('Отмена', 'Cancel')}</button
+          >
+        {/if}
         {#if modelsPage}
           {#if status.pid || status.state === 'ready'}
             <button type="button" onclick={onunload} disabled={busy}
@@ -1437,7 +1836,7 @@
             >{t('Вернуться в чат', 'Back to chat')}</button
           >
         {:else}
-          <button type="submit" class="primary" disabled={blocked}>
+          <button type="button" class="primary" title="Ctrl+S" disabled={blocked} onclick={() => submit()}>
             <Check />{deferrable
               ? t('Применить после ответа', 'Apply after reply')
               : modelsPage
@@ -1448,9 +1847,103 @@
       </footer>
     </div>
   </div>
+  <dialog class="plan" bind:this={review} data-leave={leaving ? '' : undefined} aria-labelledby="plan-title">
+    <h2 id="plan-title">
+      {leaving ? t('Сохранить изменения?', 'Save changes?') : t('Изменения', 'Changes')}
+    </h2>
+    {#if leaving}
+      <p>
+        {t(
+          'Если отбросить изменения, все перечисленные правки исчезнут.',
+          'Discarding will remove all changes listed here.',
+        )}
+      </p>
+    {/if}
+    {#if accessChanged}{@render permissions()}{/if}
+    <div class="entries">
+      {#each plan as row}
+        <button type="button" onclick={() => jump(row.section, row.field, row)}>
+          <span class="sub">{row.scope} · {tabs.find(([id]) => id === row.section)?.[1]}</span>
+          <strong>{row.label}{row.value ? ' · ' + row.value : ''}</strong>
+          <span class="sub">{row.when}</span>
+        </button>
+      {/each}
+    </div>
+    <div class="actions row">
+      <button type="button" onclick={() => review.close()}
+        >{leaving ? t('Остаться', 'Stay') : t('Закрыть', 'Close')}</button
+      >
+      {#if leaving}
+        <button
+          type="button"
+          class="danger"
+          onclick={() => {
+            review.close()
+            ondiscard()
+          }}
+        >
+          {t('Отбросить изменения', 'Discard changes')}
+        </button>
+      {:else if !modelsPage && !deferrable}
+        <button type="button" disabled={blocked} onclick={() => submit('stay')}>
+          {t('Применить и остаться', 'Apply and stay')}
+        </button>
+      {/if}
+      {#if problems}
+        <button
+          type="button"
+          onclick={() => {
+            review.close()
+            void correct()
+          }}>{t('Исправить', 'Fix')} · {problems.label}</button
+        >
+      {:else}
+        <button
+          type="button"
+          class="primary"
+          disabled={blocked}
+          onclick={() => submit(leaving ? 'leave' : 'chat')}
+        >
+          {deferrable
+            ? t('Применить после ответа', 'Apply after reply')
+            : leaving
+              ? t('Сохранить', 'Save')
+              : modelsPage
+                ? t('Выбрать для чата', 'Use for chat')
+                : t('Сохранить и вернуться в чат', 'Save and return to chat')}
+        </button>
+      {/if}
+    </div>
+  </dialog>
+  <dialog bind:this={resetDialog} aria-labelledby="reset-title">
+    <h2 id="reset-title">{t('Сбросить весь профиль?', 'Reset entire profile?')}</h2>
+    <p>
+      {presetName(draft.preset)} · {t(
+        'Эти поля вернутся к унаследованным значениям во всех чатах с моделью.',
+        'These fields will inherit values in all chats using this model.',
+      )}
+    </p>
+    {#each tabs as [id, title]}
+      {@const fields = (Object.keys(overrides) as (keyof Settings)[])
+        .map(setting)
+        .filter((item) => item.section === id)}
+      {#if fields.length}
+        <h3>{title}</h3>
+        <p>{fields.map(({ field }) => info(t, field).label).join(', ')}</p>
+      {/if}
+    {/each}
+    <div class="actions row">
+      <button type="button" onclick={() => resetDialog.close()}>{t('Отмена', 'Cancel')}</button>
+      <button type="button" class="danger" onclick={resetAll}
+        >{t('Сбросить весь профиль', 'Reset entire profile')}</button
+      >
+    </div>
+  </dialog>
 </form>
 
 <style>
+  .vision-list { list-style: none; padding: 0; overflow-wrap: anywhere }
+  .vision-list li { padding: 8px 0; border-top: 1px solid var(--border-1) }
   .memory-options {
     display: flex;
     flex-wrap: wrap;
@@ -1476,17 +1969,23 @@
     min-height: 0;
   }
   .scope {
-    padding: 10px 12px;
+    padding: 6px 8px;
     background: var(--surface-1);
-    margin-bottom: 14px;
+    margin-block: 6px;
   }
   .scope p {
     margin: 8px 0 0;
     font-size: 0.8571rem;
   }
   .scope-controls {
-    margin-top: 6px;
     flex-wrap: wrap;
+  }
+  .outcome {
+    flex-basis: 100%;
+  }
+  .outcome button {
+    color: var(--accent-text);
+    font-size: inherit;
   }
   .scope select {
     min-width: 145px;
@@ -1503,7 +2002,7 @@
     overflow: hidden;
     height: 6px;
     border-radius: 4px;
-    margin-bottom: 8px;
+    margin-block: 6px;
   }
   .split span {
     flex: 1;
@@ -1550,12 +2049,29 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 20px 10px 12px;
+    padding: 12px 10px;
     border-right: 1px solid var(--border-1);
     background: var(--surface-1);
     overflow: auto;
   }
-  aside h2,
+  .settings-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-shrink: 0;
+    min-width: 0;
+    background: var(--surface-3);
+  }
+  .group-title {
+    color: var(--text-3);
+    margin: 10px 8px 0;
+    font-size: 0.8571rem;
+    font-weight: 600;
+  }
+  .match small {
+    display: block;
+    margin-top: 3px;
+  }
   .find {
     margin: 0 6px 12px;
   }
@@ -1569,7 +2085,7 @@
     border-color: transparent;
     overflow-wrap: anywhere;
     text-align: left;
-    padding: 9px 10px;
+    padding: 7px 8px;
     gap: 10px;
     font-size: 0.9286rem;
     font-weight: 510;
@@ -1664,8 +2180,13 @@
     resize: vertical;
     min-height: 100px;
   }
+  time {
+    display: inline-block;
+    margin: 6px;
+  }
   .metric {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
     overflow-wrap: anywhere;
     align-items: center;
@@ -1674,16 +2195,55 @@
     padding: 10px 0;
   }
   .plan {
-    min-width: min(150px, 100%);
-    max-height: 23vh;
-    overflow: auto;
+    width: min(94vw, 42rem);
     overflow-wrap: anywhere;
   }
-  .plan div {
-    margin-top: 5px;
+  .plan[open] {
+    display: flex;
+    flex-direction: column;
   }
-  .plan summary {
+  .entries {
+    min-height: 5rem;
+    overflow: auto;
+    padding: 3px;
+  }
+  .entries button {
+    display: grid;
+    gap: 4px;
+    justify-content: stretch;
+    text-align: left;
+    width: 100%;
+    margin: 8px 0;
+    padding: 10px 12px;
+    overflow-wrap: anywhere;
+  }
+  .permissions {
+    flex-basis: 100%;
+    width: 100%;
+    color: var(--warn-text);
+    background: var(--warn-bg);
+    text-align: left;
+    justify-content: flex-start;
+    font-size: 0.8571rem;
+    overflow-wrap: anywhere;
+  }
+  footer .permissions b {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-top: 16px;
+  }
+  .advanced {
+    margin-top: 14px;
+  }
+  .review {
     color: var(--accent-text);
+    margin-right: auto;
   }
   footer .target {
     flex: 100%;
@@ -1695,6 +2255,10 @@
     overflow-wrap: anywhere;
     max-width: 100%;
   }
+  footer .error {
+    flex-basis: 100%;
+    padding: 0;
+  }
   footer .error button {
     background: transparent;
     border: 0;
@@ -1703,6 +2267,7 @@
     text-decoration: underline;
   }
   footer {
+    justify-content: flex-end;
     max-height: 48%;
     overflow: auto;
     border-top: 1px solid var(--border-1);
@@ -1750,6 +2315,21 @@
     aside button {
       padding-block: 6px;
     }
+    footer {
+      gap: 5px;
+      padding: 7px 10px;
+    }
+    footer button {
+      padding: 4px 7px;
+      font-size: 0.8571rem;
+    }
+    .model-detail {
+      padding: 10px 16px;
+    }
+    .model-detail h1 {
+      font-size: 1.25rem;
+      margin-bottom: 2px;
+    }
     .appearance {
       padding-top: 12px;
     }
@@ -1765,9 +2345,6 @@
     }
   }
   @media (max-width: 750px) {
-    aside h2 {
-      font-size: min(1.2857rem, 20px);
-    }
     .scope-controls :global(.segment),
     .model-detail :global(.field .segment) {
       flex-wrap: wrap;
@@ -1812,7 +2389,11 @@
       padding: 6px;
       align-items: center;
     }
-    aside h2,
+    .settings-search {
+      width: 150px;
+      position: static;
+    }
+    .group-title,
     .list .eyebrow,
     .list .sub,
     .list small {

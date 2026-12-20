@@ -178,7 +178,7 @@ fn identity(file: &File) -> Result<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 
-fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
+fn read_bytes(file: &File, limit: usize) -> Result<Vec<u8>> {
     let m = file.metadata()?;
     if !m.is_file() || m.nlink() != 1 {
         return Err("unsupported_file: expected a regular file with one link".into());
@@ -202,6 +202,12 @@ fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
     {
         return Err("file_changed".into());
     }
+    Ok(bytes)
+}
+
+fn read_text(file: &File, limit: usize) -> Result<Snapshot> {
+    let m = file.metadata()?;
+    let bytes = read_bytes(file, limit)?;
     let text = String::from_utf8(bytes)
         .ok()
         .filter(|s| !s.contains('\0'))
@@ -290,6 +296,16 @@ pub struct Edit {
     pub diff: String,
 }
 
+impl Edit {
+    pub(super) fn destructive(&self, runner: &str) -> bool {
+        self.before.as_ref().is_some_and(|old| {
+            runner == "write_file"
+                || self.after.trim().is_empty()
+                || self.after.len() * 2 < old.text.len()
+        })
+    }
+}
+
 pub struct Workspace {
     root: File,
     path: PathBuf,
@@ -335,6 +351,63 @@ impl Workspace {
             reads: HashMap::new(),
             _scratch: scratch,
         })
+    }
+
+    pub(super) fn host_command(
+        &self,
+        runner: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        self.verify_root()?;
+        crate::sandbox::host(&self.root, runner, args, cancel)
+    }
+
+    pub(super) fn list_names(&self, args: &Value, cancel: &AtomicBool) -> Result<String> {
+        self.verify_root()?;
+        let path = path_arg("directory_tree", args)?;
+        let dir = resolve(&self.root, path)?;
+        let mut names = vec![];
+        let mut bytes = 0;
+        let mut truncated = false;
+        for (i, item) in std::fs::read_dir(fd_path(&dir))?.enumerate() {
+            if i >= 1000 {
+                truncated = true;
+                break;
+            }
+            check_cancel(cancel)?;
+            let Ok(name) = item?.file_name().into_string() else {
+                continue;
+            };
+            if !visible(&name) {
+                continue;
+            }
+            let Ok(file) = resolve(&self.root, &path.join(&name)) else {
+                continue;
+            };
+            let m = file.metadata()?;
+            if m.is_dir() || m.is_file() && m.nlink() == 1 {
+                bytes += name.len() + 1;
+                if bytes > PAGE {
+                    truncated = true;
+                    break;
+                }
+                names.push(name);
+            }
+        }
+        names.sort();
+        if truncated {
+            names.push("[truncated]".into());
+        }
+        Ok(names.join("\n"))
+    }
+
+    pub fn read_image(&self, args: &Value) -> Result<(&'static str, Vec<u8>)> {
+        self.verify_root()?;
+        let file = resolve(&self.root, path_arg("read_image", args)?)?;
+        let bytes = read_bytes(&file, MAX_FILE)?;
+        let mime = crate::attachments::image_mime(&bytes).ok_or("unsupported_image")?;
+        Ok((mime, bytes))
     }
 
     fn parent(&self, path: &Path) -> Result<File> {

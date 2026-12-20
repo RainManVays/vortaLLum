@@ -5,19 +5,19 @@
   import type { Profiles } from './contract'
   import type { T } from './help'
   import { traceActive } from './trace.svelte'
+  import { defaultLog, logLimits, validLimit } from './changes'
   import Row from './Row.svelte'
 
   type Config = NonNullable<Profiles['logging']>
   let { t, profiles = $bindable() }: { t: T; profiles: Profiles } = $props()
-  const defaults: Config = { level: 'info', size_mib: 5, files: 3 }
   const levels = ['off', 'error', 'warn', 'info', 'debug', 'trace'] as const
-  let config = $derived(profiles.logging ?? defaults)
+  let config = $derived(profiles.logging ?? defaultLog)
   const tracing = traceActive(() => config)
   const expired = $derived(config.level === 'trace' && !tracing.active)
   let timed = $state(false)
   let path = $state('')
   let issue = $state('')
-  let invalid = $state('')
+  const valid = $derived(validLimit('size_mib', config.size_mib) && validLimit('files', config.files))
   let warning: HTMLDialogElement
   const label = (level: Config['level']) => (level === 'off' ? t('Выключено', 'Off') : level.toUpperCase())
 
@@ -48,11 +48,6 @@
   }
 
   function setLimit(input: HTMLInputElement, key: 'files' | 'size_mib') {
-    if (!input.validity.valid || !Number.isInteger(input.valueAsNumber)) {
-      invalid = t('Укажите целое число от 1 до ', 'Enter a whole number from 1 to ') + input.max
-      return
-    }
-    invalid = ''
     profiles.logging = { ...config, [key]: input.valueAsNumber }
   }
 </script>
@@ -90,26 +85,32 @@
   {@const size = key === 'size_mib'}
   {@const field = size ? 'size_mib' : 'files'}
   {@const units = size ? t('МиБ', 'MiB') : t('включая текущий', 'including the current file')}
-  <Row {t} field={size ? 'logging.size_mib' : 'logging.files'} value={config[field] + ' ' + units}>
+  {@const invalid = !validLimit(field, config[field])}
+  <Row
+    {t}
+    field={size ? 'logging.size_mib' : 'logging.files'}
+    value={invalid ? '—' : config[field] + ' ' + units}
+  >
     <input
       type="number"
       min="1"
-      max={size ? 128 : 30}
+      max={logLimits[field]}
+      aria-invalid={invalid}
       step="1"
       required
-      value={config[field]}
+      value={Number.isFinite(config[field]) ? config[field] : ''}
       oninput={(e) => setLimit(e.currentTarget, field)}
-      onblur={(e) => {
-        e.currentTarget.value = String(config[field])
-        invalid = ''
-      }}
     />
     <span class="sub">{units}</span>
+    {#if invalid}
+      <span class="sensitive" role="alert"
+        >{t('Укажите целое число от 1 до ', 'Enter a whole number from 1 to ')}{logLimits[field]}</span
+      >
+    {/if}
   </Row>
 {/each}
-{#if invalid}<p class="sensitive" role="alert">{invalid}</p>{/if}
 <p class="sub">
-  {t('Максимальный объём', 'Maximum size')} · {config.size_mib * config.files}
+  {t('Максимальный объём', 'Maximum size')} · {valid ? config.size_mib * config.files : '—'}
   {t('МиБ', 'MiB')}.
   {t(
     'При заполнении удаляется самый старый файл. Выключение сохраняет существующие журналы.',

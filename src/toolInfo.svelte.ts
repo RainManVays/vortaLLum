@@ -62,6 +62,7 @@ export function monitorTools(inputs: () => { settings: Settings; tools_catalog: 
 
 export function purpose(t: T, name: string) {
   const labels: Record<string, string> = {
+    read_image: t('Просмотр изображения', 'View image'),
     read_file: t('Чтение файла', 'Read a file'),
     read_multiple_files: t('Чтение нескольких файлов', 'Read multiple files'),
     directory_tree: t('Дерево каталогов', 'Directory tree'),
@@ -85,6 +86,7 @@ export function reasons(t: T, row: ToolSnapshot) {
   const labels: Record<string, string> = {
     agent_off: t('Агент выключен', 'Agent off'),
     not_selected: t('Выключен в профиле', 'Disabled in profile'),
+    vision_unavailable: t('Выберите модель с проектором', 'Choose a model with a projector'),
     workspace_required: t('Выберите папку проекта', 'Choose a project folder'),
     invalid_workspace: t('Папка недоступна', 'Project folder unavailable'),
     sandbox_unavailable: t('Недоступна песочница Bubblewrap', 'Bubblewrap sandbox unavailable'),
@@ -98,8 +100,9 @@ export function reasons(t: T, row: ToolSnapshot) {
 export function permission(t: T, row: ToolSnapshot) {
   return {
     allow_once: t('Ask · с учётом разрешений', 'Ask · saved permissions apply'),
-    approve: 'Approve',
-    full: 'Full access',
+    approve: 'Approve for me',
+    full: t('Все в песочнице', 'Sandbox access'),
+    host: t('Полный доступ с проверкой риска', 'Full access with risk review'),
     read: t('Чтение без запроса', 'Read without approval'),
     auto: t('Автоматически', 'Automatic'),
     answer: t('Запрос ответа', 'Asks for a reply'),
@@ -124,15 +127,19 @@ export function access(t: T, row: ToolStatus) {
   return labels.join(' · ')
 }
 
-export function codeNotice(t: T) {
+export function codeNotice(t: T, host = false) {
+  if (host) return t(
+    'Код запускается с правами вашей учётной записи. Доступны файлы компьютера и сеть. Лимит 30 с. Модель получает вывод программы.',
+    'Code runs as your user with access to local files and the network. Timeout 30 s. The model receives the output.',
+  )
   return t(
     'Запуск зависит от прав чата и сохранённых разрешений. Код может читать всю папку проекта в /work, включая скрытые файлы. Bubblewrap блокирует запись в проект и доступ к сети. Лимит 30 с. Модель получает вывод программы.',
     'Runs follow the chat mode and saved permissions. Code can read the entire project folder at /work, including hidden files. Bubblewrap blocks project writes and network access. Timeout 30 s. The model receives the output.',
   )
 }
 
-export function toolNotice(t: T, name: string) {
-  if (name.startsWith('custom_') || ['run_bash', 'run_python'].includes(name)) return codeNotice(t)
+export function toolNotice(t: T, name: string, host = false) {
+  if (name.startsWith('custom_') || ['run_bash', 'run_python'].includes(name)) return codeNotice(t, host)
   if (['fetch_url', 'download_file', 'web_search'].includes(name))
     return t(
       'Запросы зависят от прав чата и сохранённых разрешений. Поиск передаёт запрос на html.duckduckgo.com. Только HTTPS на порту 443, переходы по редиректам отключены. До 2 МиБ на ответ, до 64 КиБ текста для модели. Загрузка создаёт новый файл.',
@@ -157,6 +164,7 @@ export function toolNotice(t: T, name: string) {
     'Пути отсчитываются от папки проекта. Скрытые пути и символические ссылки исключены.',
     'Paths are relative to the project folder. Hidden paths and symlinks are excluded.',
   )
+  if (name === 'read_image') return paths + t(' До 8 МиБ. Изображение передаётся модели в текущем ходе.', ' Up to 8 MiB. The image is sent to the model for this turn.')
   if (name === 'read_file')
     return (
       paths +
@@ -195,6 +203,7 @@ export function fileResultLabel(t: T, name: string, status: string, result?: str
   if (
     ![
       'read_file',
+      'read_image',
       'read_multiple_files',
       'directory_tree',
       'glob',

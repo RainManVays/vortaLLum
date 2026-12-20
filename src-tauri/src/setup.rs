@@ -387,6 +387,9 @@ fn check_plan(root: &Path, s: &mut Value) -> Result<(), String> {
         return Err("invalid_config: context exceeds context_train".into());
     }
     let size = row["bytes"].as_u64().ok_or("missing_part")?;
+    let projector_bytes = crate::vision::chosen(row, settings)
+        .and_then(|p| p["bytes"].as_u64())
+        .unwrap_or(0);
     {
         let mut values = catalog::defaults(root);
         if let Some(recommendation) = row["recommended"].as_object() {
@@ -427,7 +430,7 @@ fn check_plan(root: &Path, s: &mut Value) -> Result<(), String> {
         }
     }
     s["hw"] = hardware::snapshot();
-    s["estimate"] = hardware::estimate(size, &s["settings"], &s["hw"]);
+    s["estimate"] = hardware::estimate(size, projector_bytes, &s["settings"], &s["hw"]);
     if let Some(error) = s["estimate"]["errors"][0].as_str() {
         return Err(error.to_string());
     }

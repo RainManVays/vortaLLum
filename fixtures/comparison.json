@@ -1,0 +1,24 @@
+{
+  "prompt": "Return just the number from example.txt.",
+  "files": [{ "name": "example.txt", "text": "42" }],
+  "A": {
+    "preset": "qwen2.5-1.5b-instruct-q8",
+    "engine": "native",
+    "mode": "cpu",
+    "system": "Reply with digits only.",
+    "context": 2048,
+    "max_tokens": 32,
+    "temperature": 0,
+    "seed": 42
+  },
+  "B": {
+    "preset": "qwen2.5-1.5b-instruct-q8",
+    "engine": "bigmoe",
+    "mode": "cpu",
+    "system": "Reply with digits only.",
+    "context": 2048,
+    "max_tokens": 32,
+    "temperature": 0,
+    "seed": 42
+  }
+}

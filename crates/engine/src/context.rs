@@ -4,8 +4,38 @@ use super::{check, http::Api, Result};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
-fn count(api: &Api, body: &Value, cancel: &AtomicBool) -> Result<usize> {
+pub(super) const IMAGE_BUDGET: usize = 1024;
+
+pub(super) fn images(body: &Value) -> usize {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .filter(|part| part["type"] == "image_url")
+        .count()
+}
+
+fn count(api: &Api, native: bool, body: &Value, cancel: &AtomicBool) -> Result<usize> {
     check(cancel)?;
+    let pictures = images(body);
+    if native && pictures > 0 {
+        let data = api
+            .request(
+                "POST /v1/chat/completions/input_tokens",
+                body,
+                cancel,
+                120,
+                true,
+            )?
+            .json()?;
+        return data["input_tokens"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(|n| n as usize)
+            .ok_or("malformed_token_count".into());
+    }
+    // BigMoe's tokenizer counts text only. Reserve the configured upper bound per image.
     let mut template = api.json("POST /apply-template", body, cancel)?;
     if !template["prompt"].is_string() {
         return Err("malformed_template".into());
@@ -17,20 +47,25 @@ fn count(api: &Api, body: &Value, cancel: &AtomicBool) -> Result<usize> {
     result["tokens"]
         .as_array()
         .filter(|tokens| !tokens.is_empty() && tokens.iter().all(Value::is_i64))
-        .map(Vec::len)
+        .map(|tokens| tokens.len() + pictures * IMAGE_BUDGET)
         .ok_or_else(|| "malformed_token_count".into())
 }
 
 pub(super) fn budget(
     api: &Api,
+    native: bool,
     body: &mut Value,
     window: usize,
     reserve: usize,
     cancel: &AtomicBool,
 ) -> Result<Value> {
-    fit(body, window, reserve, |candidate| {
-        count(api, candidate, cancel)
-    })
+    let mut plan = fit(body, window, reserve, |candidate| {
+        count(api, native, candidate, cancel)
+    })?;
+    if !native && images(body) > 0 {
+        plan["estimated"] = json!(true);
+    }
+    Ok(plan)
 }
 
 fn fit(

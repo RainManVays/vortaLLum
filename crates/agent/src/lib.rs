@@ -8,16 +8,19 @@ mod child_io;
 mod demo;
 mod history;
 mod registry;
+mod risk;
 mod sandbox;
+pub mod stand;
 mod tools;
 mod web;
 
-pub use agent::Generate;
+pub use agent::{round_limit, Generate, DEFAULT_ROUND_LIMIT};
 pub use approvals::Approval;
 pub use registry::{
     default_tool_names, tool_diagnostics, tool_names, validate_tool_catalog, validate_tool_names,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+pub use sandbox::video_frame;
 use serde_json::{json, Value};
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -57,7 +60,7 @@ fn record_tool_result(
     id: &str,
     status: &str,
     text: &str,
-    custom: Option<&Value>,
+    details: Option<&Value>,
 ) -> Result<()> {
     let diff: Option<String> = tx.query_row(
         "SELECT diff FROM tool_calls WHERE run_id=?1 AND call_id=?2 AND message_seq IS NULL",
@@ -66,9 +69,8 @@ fn record_tool_result(
     )?;
     let mut body =
         json!({"role":"tool","content":text,"tool_call_id":id,"status":status,"diff":diff});
-    if let Some(source) = custom {
-        body["runner"] = source["runner"].clone();
-        body["code"] = source["code"].clone();
+    if let Some(fields) = details.and_then(Value::as_object) {
+        body.as_object_mut().unwrap().extend(fields.clone());
     }
     let seq = message(tx, run, &body)?;
     tx.execute(
@@ -271,34 +273,39 @@ fn snapshot_before_migration(conn: &Connection, path: &Path, extension: &str) ->
     Ok(())
 }
 
+fn open_private_database(path: &Path) -> Result<Connection> {
+    if path != Path::new(":memory:") {
+        match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => (),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => protect_database(path)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // Treat the supplied path literally. SQLite URI parameters must not
+    // change the flags or redirect a private history into another file.
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+    )?;
+    Ok(conn)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Api<Self> {
         Self::init(path).map_err(|e| e.to_string())
     }
 
     fn init(path: &Path) -> Result<Self> {
-        if path != Path::new(":memory:") {
-            match std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(path)
-            {
-                Ok(_) => (),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => protect_database(path)?,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        // Treat the supplied path literally. SQLite URI parameters must not
-        // change the flags or redirect a private history into another file.
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut conn = Connection::open_with_flags(path, flags)?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
-        )?;
+        let mut conn = open_private_database(path)?;
         let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
         if matches!(version, 1 | 2) {
             let has_profiles = conn.query_row(

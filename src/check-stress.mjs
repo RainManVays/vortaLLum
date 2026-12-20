@@ -36,7 +36,23 @@ export async function stress(page, cycles) {
     new PerformanceObserver((list) => {
       for (const task of list.getEntries()) window.longTasks.push([task.startTime, Math.round(task.duration)])
     }).observe({ type: 'longtask', buffered: true })
+    window.standStops = 0
     window.stressOps = {
+      list_comparisons: () => [],
+      list_comparison_profiles: () => [],
+      preview_comparison: ({ job }) => ({ job, plan_hash: 'stress', differences: [], busy: false }),
+      start_comparison({ job, request_id }) {
+        window.standRequest = request_id
+        const runs = ['A', 'B'].map(variant => ({
+          variant, run_id: request_id + variant, generation: 1, profile: job[variant],
+          status: variant === 'A' ? 'completed' : 'running', text: 'answer', reasoning: '',
+        }))
+        return { job, runs, comparison_id: request_id }
+      },
+      cancel_comparison({ request_id }) {
+        if (window.standRequest !== request_id) throw new Error('wrong stand attempt')
+        window.standStops++
+      },
       bootstrap(_, { chat, listeners, models, settings, profiles, tool_names, status }) {
         window.listenerCount = () => listeners.size
         for (let n = 0; n < 10000; n++) {
@@ -284,6 +300,18 @@ export async function stress(page, cycles) {
     await page.evaluate((i) => window.traceRows('Short' + i), i)
     await chat('Archive')
     await restored()
+    // Unmount the lazy bench during generation. The long chat must keep
+    // its reading position, and the bench's listener must be released.
+    await click('Ещё')
+    await click('Стенд моделей')
+    await page.locator('.stand textarea').first().fill('compare-' + i)
+    await click('Запустить A и B')
+    await page.locator('.stand article[data-variant=B]').waitFor()
+    await click('vortaLLum')
+    await editor.waitFor()
+    await settle()
+    assert.equal(await page.evaluate(() => window.standStops), i + 1)
+    await restored()
     await page.evaluate((i) => window.traceRows('Archive' + i), i)
   }
   // The default form is reused only in the same chat. A cancelled edit must
@@ -293,7 +321,8 @@ export async function stress(page, cycles) {
   const original = await context.inputValue()
   await context.evaluate((el) => (window.contextNode = new WeakRef(el)))
   await context.fill(original === '4096' ? '8192' : '4096')
-  await click('Отмена')
+  await click('Отменить все изменения')
+  await click('Отбросить изменения')
   await editor.waitFor()
   assert.equal(await page.locator('form[hidden][inert] .profile').count(), 1)
   await page.keyboard.press('Control+,')

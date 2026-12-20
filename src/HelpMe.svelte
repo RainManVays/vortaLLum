@@ -50,10 +50,24 @@
   )
   let title = $derived(t('Руководство', 'Guide'))
   let chapters = $derived(guide?.manual(t) ?? [])
+  let query = $state('')
+  const results = $derived.by(() => {
+    const words = query.toLowerCase().trim().split(/\s+/)
+    const groups = new Map<string, typeof chapters>()
+    for (const item of chapters) {
+      const index = [item.title, item.topic, item.keywords, item.text].join(' ').toLowerCase()
+      if (!words.every((word) => index.includes(word))) continue
+      const group = groups.get(item.id) ?? []
+      group.push(item)
+      groups.set(item.id, group)
+    }
+    return [...groups.values()]
+  })
   let current = $derived(chapters.find((item) => item.id === section)?.title ?? section)
   const askLabel = $derived(t('Спросить модель', 'Ask model'))
   const reasonId = $props.id()
   async function show(manual = false) {
+    query = ''
     browsing = manual
     modal.showModal()
     loading = true
@@ -178,16 +192,38 @@
       TRACE · {t('записывается содержимое · Журналы', 'recording content · Logs')}
     </button>
   {/if}
+  {#if browsing}
+    <input
+      type="search"
+      aria-label={t('Поиск в руководстве', 'Search guide')}
+      placeholder={t('Температура, top_p, RAM…', 'Temperature, top_p, RAM…')}
+      onkeydown={(e) => {
+        if (e.key === 'Escape' && !e.isComposing) {
+          e.preventDefault()
+          modal.close()
+        }
+      }}
+      bind:value={query}
+      oninput={() => {
+        content.scrollTop = 0
+      }}
+    />
+  {/if}
   <div class="content" bind:this={content}>
     {#if loading}<p class="row">
         <LoaderCircle class="spin" />{t('Открываем руководство…', 'Opening guide…')}
       </p>
     {:else if browsing}
-      {#each chapters as item}
-        <section data-current={section === item.id}>
-          <h3>{item.title}</h3>
-          <p>{item.text}</p>
+      {#each results as group}
+        <section data-current={section === group[0].id}>
+          <h3>{group[0].title}</h3>
+          {#each group as item}
+            {#if item.topic}<h4>{item.topic}</h4>{/if}
+            <p>{item.text}</p>
+          {/each}
         </section>
+      {:else}
+        <p role="status">{t('Совпадений нет', 'No matches')}</p>
       {/each}
     {:else}
       <p class="sub">{current} · {modelName(undefined, status.preset ?? '')}</p>
@@ -244,6 +280,7 @@
       <button
         type="button"
         onclick={() => {
+          query = ''
           browsing = true
           tick().then(() => scrollTo('[data-current=true]'))
         }}><BookOpen />{title}</button
@@ -293,6 +330,12 @@
   dialog[open] {
     display: flex;
     flex-direction: column;
+  }
+  h4 {
+    margin: 12px 0 4px;
+  }
+  input[type='search'] {
+    margin-bottom: 10px;
   }
   .content {
     overflow: auto;

@@ -105,7 +105,7 @@
           <div class="meta">
             <span
               >{t('Вход', 'Input')}
-              <strong>{num(b.input)} / {num(b.window)} · {num((100 * b.input) / b.window)}%</strong></span
+              <strong>{b.estimated ? "≈ " : ""}{num(b.input)} / {num(b.window)} · {num((100 * b.input) / b.window)}%</strong></span
             >
             <span>{t('Резерв ответа', 'Response reserve')} <strong>{num(b.reserve)}</strong></span>
             <span

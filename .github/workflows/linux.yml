@@ -38,7 +38,12 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           python3 -m unittest discover -s tests
-          CHROMIUM="$(command -v google-chrome)" npm run test:ui
+          export CHROMIUM="$(command -v google-chrome)"
+          npm run test:ui
+          for suite in chat profile access shell settings; do
+            UI_UX="$suite" npm run test:ui
+          done
+          UI_STRESS=3 npm run test:ui
       - name: Package Linux x86-64
         run: |
           python3 scripts/package.py build --release

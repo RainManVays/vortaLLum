@@ -9,3 +9,4 @@ mod skills;
 #[cfg(test)]
 mod tests;
 mod toolbox;
+mod vision;

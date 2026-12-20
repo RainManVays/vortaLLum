@@ -10,14 +10,14 @@ pub(crate) fn validate(profiles: &Value) -> Result<(), String> {
     vortallum_agent::validate_tool_catalog(profiles)
 }
 
-pub(crate) fn diagnostics(args: &Value) -> Result<Value, String> {
+pub(crate) fn diagnostics(args: &Value, vision: bool) -> Result<Value, String> {
     let settings = &args["settings"];
     if !settings.is_object() {
         return Err("invalid_config: settings".into());
     }
     vortallum_agent::tool_diagnostics(
         &json!({
-            "settings": settings, "workspace": settings["workspace"],
+            "vision":vision,"settings": settings, "workspace": settings["workspace"],
             "agent": settings["agent"], "tools_catalog": args["tools_catalog"]
         }),
         settings["engine"] == "demo",

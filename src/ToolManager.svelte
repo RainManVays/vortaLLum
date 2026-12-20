@@ -178,7 +178,7 @@
         field="agent.tool"
         subject={label(name) + ' · ' + name}
         current={settings.tools.includes(name) ? t('Вкл.', 'On') : t('Выкл.', 'Off')}
-        details={toolNotice(t, name)}
+        details={toolNotice(t, name, settings.policy === 'host')}
       />
     </div>
   {:else}
@@ -197,8 +197,8 @@
   {#if creating}
     <p class="sub">
       {t(
-        'Инструмент появится в общем каталоге выключенным. Включите его в нужном профиле и сохраните настройки. Модель получит имя и описание. Код запускается в песочнице без аргументов от модели.',
-        'New tools are disabled by default. Enable this tool in a profile and save settings. The model receives its name and description. The code runs in a sandbox without model-supplied arguments.',
+        'Инструмент появится в общем каталоге выключенным. Включите его в нужном профиле и сохраните настройки. Модель получит имя и описание. Код запускается без аргументов от модели. В Full access он работает с правами пользователя, в остальных режимах — в песочнице.',
+        'New tools are disabled by default. Enable this tool in a profile and save settings. The model receives its name and description. The code runs without model-supplied arguments. Full access runs it as your user. Other modes use the sandbox.',
       )}
     </p>
     <Row {t} field="tool.name" value={selected}>
@@ -224,7 +224,7 @@
     <Row {t} field="tool.code" value={code} wide>
       <textarea dir="ltr" spellcheck="false" class="mono" rows="5" bind:value={code}></textarea>
     </Row>
-    <p class="sub">{codeNotice(t)}</p>
+    <p class="sub">{codeNotice(t, settings.policy === 'host')}</p>
     <div class="sub" aria-live="polite">{error}</div>
     <footer>
       <button type="button" onclick={() => dialog.close()}>{t('Отмена', 'Cancel')}</button>
@@ -244,7 +244,7 @@
       </div>
     {:else if diagnostics.pending}<p>{t('Проверка доступности…', 'Checking availability…')}</p>
     {:else}<p class="error">{diagnostics.error}</p>{/if}
-    <p class="sub">{toolNotice(t, selected)}</p>
+    <p class="sub">{toolNotice(t, selected, settings.policy === 'host')}</p>
     {#if chosen}
       <strong>{chosen.runner === 'run_bash' ? 'Bash' : 'Python 3'}</strong>
       <pre dir="ltr">{visible(chosen.code)}</pre>

@@ -80,6 +80,8 @@
   })
   onMount(() => {
     const group = button.closest<HTMLElement>('.field,[data-help-trigger]')
+    // The profile explains the shared token budget below both fields.
+    if (group?.closest('#profile-form') && (field === 'context' || field === 'max_tokens')) return
     const trigger = group?.querySelector('.help') === button ? group : button
     trigger.addEventListener('mouseenter', show)
     trigger.addEventListener('mouseleave', hide)

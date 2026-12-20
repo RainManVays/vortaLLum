@@ -16,6 +16,46 @@ fn request(data: &Value) -> Value {
 }
 
 #[test]
+fn round_limit_migrates_and_keeps_model_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, first) = init(&dir);
+    let id = first["chat"]["id"].as_str().unwrap();
+    let mut old = request(&first);
+    old["profiles"]["common"]
+        .as_object_mut()
+        .unwrap()
+        .remove("round_limit");
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("round_limit");
+    s.store
+        .save_profiles(id, old["settings"].take(), old["profiles"].take())
+        .unwrap();
+    drop(s);
+    let (s, data) = init(&dir);
+    assert_eq!(data["profiles"]["common"]["round_limit"], 24);
+    let mut args = request(&data);
+    let preset = data["chat"]["settings"]["preset"].as_str().unwrap();
+    args["profiles"]["common"]["round_limit"] = json!(48);
+    args["profiles"]["overrides"][preset]["round_limit"] = json!(128);
+    let saved = call(&s, "save_profiles", args).unwrap();
+    assert_eq!(saved["chat"]["settings"]["round_limit"], 128);
+    drop(s);
+    let (s, data) = init(&dir);
+    assert_eq!(data["chat"]["settings"]["round_limit"], 128);
+    for value in [json!(0), json!(129), json!(2.5), Value::Null] {
+        let mut args = request(&data);
+        args["profiles"]["overrides"][preset]["round_limit"] = value;
+        assert!(call(&s, "save_profiles", args).is_err());
+    }
+    let mut args = request(&data);
+    args["profiles"]["overrides"] = json!({});
+    let saved = call(&s, "save_profiles", args).unwrap();
+    assert_eq!(saved["chat"]["settings"]["round_limit"], 48);
+}
+
+#[test]
 fn fonts_are_global_independent_and_backfilled_for_old_chats() {
     let dir = tempfile::tempdir().unwrap();
     let (s, first) = init(&dir);
@@ -799,4 +839,46 @@ fn failed_worker_releases_active_slot_for_shutdown_and_retry() {
     args["run_id"] = "retry".into();
     call(&svc, "send_message", args).unwrap();
     svc.reset(true);
+}
+
+#[test]
+fn checking_folders_does_not_change_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, first) = init(&dir);
+    let folder = dir.path().canonicalize().unwrap().join("empty");
+    std::fs::create_dir(&folder).unwrap();
+    let missing = folder.join("missing");
+    assert!(call(&s, "check_workspace", json!({"workspace":folder})).is_ok());
+    assert!(call(&s, "check_workspace", json!({"workspace":missing})).is_err());
+    assert!(call(&s, "check_workspace", json!({})).is_err());
+    assert!(call(&s, "scan_models", json!({"root":missing})).is_err());
+    assert_eq!(
+        call(&s, "scan_models", json!({"root":folder})).unwrap(),
+        json!([])
+    );
+    let next = call(&s, "bootstrap", json!({})).unwrap();
+    assert_eq!(request(&first), request(&next));
+}
+
+#[test]
+fn risky_decision_accepts_only_a_single_use_answer() {
+    let run = Run {
+        id: "turn".into(),
+        chat: "chat".into(),
+        cancel: AtomicBool::new(false),
+        decision: Mutex::new(Decision {
+            pending: Some("review".into()),
+            once_only: true,
+            ..Default::default()
+        }),
+        deferred: Mutex::new(Deferred::Closed),
+        wake: Condvar::new(),
+    };
+    for choice in ["always", "full_chat"] {
+        assert!(run.answer("review", false, json!(choice)).is_err());
+    }
+    run.answer("review", false, json!(true)).unwrap();
+    assert!(run.answer("review", false, json!(true)).is_err());
+    assert_eq!(run.wait("review"), json!(true));
+    assert!(run.answer("review", false, json!(true)).is_err());
 }

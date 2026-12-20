@@ -6,7 +6,7 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 fn ram(pid: u32) -> Option<u64> {
@@ -43,15 +43,109 @@ fn charged_ram(pid: u32, limit: u64) -> Option<u64> {
     Some(read("memory.current")? >> 20)
 }
 
+fn system_used() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let kib = |key| {
+        text.lines()
+            .find_map(|s| s.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    };
+    Some(kib("MemTotal:")?.checked_sub(kib("MemAvailable:")?)? / 1024)
+}
+
+// Poll through long blocking load/prefill phases too. VmHWM describes the
+// entire process lifetime, which may include earlier comparisons and chats.
+#[derive(Default)]
+struct Peaks {
+    rss: Option<u64>,
+    charged: Option<u64>,
+    system: Option<u64>,
+}
+
+pub(super) struct RamMonitor {
+    stop: mpsc::Sender<()>,
+    worker: Option<thread::JoinHandle<Peaks>>,
+    boundaries: Peaks,
+}
+
+impl RamMonitor {
+    pub fn start(pid: u32, limit: Option<u64>) -> Self {
+        let (stop, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .spawn(move || {
+                let mut peaks = Peaks::default();
+                loop {
+                    peaks.rss = peaks.rss.max(ram(pid));
+                    peaks.charged = peaks
+                        .charged
+                        .max(limit.and_then(|mib| charged_ram(pid, mib)));
+                    peaks.system = peaks.system.max(system_used());
+                    if !matches!(
+                        rx.recv_timeout(Duration::from_millis(200)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        return peaks;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            stop,
+            worker,
+            boundaries: Peaks::default(),
+        }
+    }
+
+    pub fn record(&mut self, status: &Value) {
+        self.boundaries.rss = self.boundaries.rss.max(status["ram_mib"].as_u64());
+        self.boundaries.charged = self
+            .boundaries
+            .charged
+            .max(status["ram_charged_mib"].as_u64());
+    }
+
+    fn finish(&mut self) -> Option<Peaks> {
+        let worker = self.worker.take()?;
+        let _ = self.stop.send(());
+        worker.join().ok()
+    }
+
+    pub fn publish(mut self, usage: &mut Value) {
+        let peaks = self.finish().unwrap_or_default();
+        usage["peak_rss_mib"] = json!(peaks.rss.max(self.boundaries.rss));
+        usage["peak_charged_mib"] = json!(peaks.charged.max(self.boundaries.charged));
+        usage["peak_system_used_mib"] = json!(peaks.system);
+    }
+}
+
+impl Drop for RamMonitor {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 #[derive(Default)]
 struct Sample {
     vram: Option<u64>,
     free: Option<u64>,
     peak: Option<u64>,
+    interval_start: Option<Instant>,
+    interval_peak: Option<u64>,
     taken: Option<u128>,
 }
 impl Sample {
+    fn update_peak(&mut self, start: Instant, vram: Option<u64>) {
+        self.peak = self.peak.max(vram);
+        if self.interval_start.is_none_or(|t| start >= t) {
+            self.interval_peak = self.interval_peak.max(vram);
+        }
+    }
+
     fn sample(state: &Mutex<Self>, pid: u32, gpu: &str, cancel: &AtomicBool) {
+        let start = Instant::now();
         let taken = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -64,7 +158,7 @@ impl Sample {
                 .filter(|n| Some(*n) <= g["total_mib"].as_u64())
         });
         if let Ok(mut data) = state.lock() {
-            data.peak = data.peak.max(vram);
+            data.update_peak(start, vram);
             if taken >= data.taken {
                 data.vram = vram;
                 data.free = free;
@@ -83,6 +177,17 @@ pub struct Metrics {
     gpu: Option<String>,
 }
 impl Metrics {
+    pub fn start_interval(&self) {
+        if let Ok(mut data) = self.data.lock() {
+            data.interval_start = Some(Instant::now());
+            data.interval_peak = None;
+        }
+    }
+
+    pub fn interval_peak(&self) -> Option<u64> {
+        self.data.lock().ok()?.interval_peak
+    }
+
     pub fn new(pid: u32, gpu: Option<&str>) -> Self {
         let (tx, rx) = mpsc::channel();
         let data = Arc::new(Mutex::new(Sample::default()));
@@ -135,5 +240,38 @@ impl Drop for Metrics {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_attempt_does_not_inherit_gpu_peaks_or_late_samples() {
+        let metrics = Metrics::new(0, None);
+        let now = Instant::now();
+        let previous = now - Duration::from_millis(1);
+        metrics
+            .data
+            .lock()
+            .unwrap()
+            .update_peak(previous, Some(10_240));
+        metrics.start_interval();
+        metrics
+            .data
+            .lock()
+            .unwrap()
+            .update_peak(previous, Some(9_000));
+        assert_eq!(metrics.interval_peak(), None);
+        for value in [Some(6000), Some(4096), None] {
+            metrics
+                .data
+                .lock()
+                .unwrap()
+                .update_peak(Instant::now(), value);
+        }
+        assert_eq!(metrics.interval_peak(), Some(6000));
+        assert_eq!(metrics.data.lock().unwrap().peak, Some(10_240));
     }
 }

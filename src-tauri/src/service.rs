@@ -1,5 +1,7 @@
 #[path = "diagnostics.rs"]
 mod diagnostics;
+#[path = "stand.rs"]
+mod stand;
 #[path = "support.rs"]
 mod support;
 use crate::{catalog, files, profiles};
@@ -25,6 +27,7 @@ pub type Output = Arc<dyn Fn(Value) + Send + Sync>;
 struct Decision {
     pending: Option<String>,
     question: bool,
+    once_only: bool,
     answer: Option<Value>,
 }
 // One slot per turn. Sealing the slot before taking the request prevents
@@ -55,6 +58,7 @@ impl Run {
             || d.pending.as_deref() != Some(call)
             || d.question != question
             || d.answer.is_some()
+            || (d.once_only && !value.is_boolean())
         {
             return Err("stale_decision".into());
         }
@@ -108,6 +112,7 @@ pub struct Service {
     root: PathBuf,
     dir: PathBuf,
     store: Store,
+    stand: Mutex<Option<Arc<stand::Stand>>>,
     runtime: Mutex<Runtime>,
     cached: Mutex<Value>,
     last_good: Mutex<Value>,
@@ -168,6 +173,7 @@ impl Service {
             root,
             dir,
             store,
+            stand: Mutex::default(),
             runtime: Mutex::new(Runtime {
                 engine: Engine::new(),
                 settings: Value::Null,
@@ -313,15 +319,18 @@ impl Service {
         }
         p = profiles::with_defaults(p, &defaults);
         chat["settings"] = profiles::effective(&defaults, &chat["settings"], &p, &presets);
-        let models =
-            catalog::scan(&self.root, field(&chat["settings"], "models_root")?).unwrap_or_default();
+        let scan = catalog::scan(&self.root, field(&chat["settings"], "models_root")?);
+        let (models, models_error) = match scan {
+            Ok(models) => (models, None),
+            Err(error) => (vec![], Some(error)),
+        };
         let chats = if chats[0].is_null() {
             self.store.list_chats("")?
         } else {
             chats
         };
         Ok(
-            json!({"chats":chats,"chat":chat,"models":models,"defaults":defaults,"status":self.status(),"profiles":p,"tool_names":vortallum_agent::tool_names()}),
+            json!({"chats":chats,"chat":chat,"models":models,"models_error":models_error,"presets":presets,"defaults":defaults,"status":self.status(),"profiles":p,"tool_names":vortallum_agent::tool_names()}),
         )
     }
 
@@ -342,6 +351,18 @@ impl Service {
         let id = || field(&args, "id");
         match op {
             "bootstrap" => self.bootstrap(),
+            "comparison_resources"
+            | "respond_comparison"
+            | "preview_comparison"
+            | "start_comparison"
+            | "read_comparison"
+            | "list_comparisons"
+            | "cancel_comparison"
+            | "select_comparison_result"
+            | "delete_comparison"
+            | "save_comparison_profile"
+            | "list_comparison_profiles"
+            | "delete_comparison_profile" => self.stand_api(op, &args, output),
             "restart_setup" => {
                 let active = self.active.lock().unwrap();
                 if active.is_some()
@@ -370,6 +391,7 @@ impl Service {
             "hardware" => Ok(crate::hardware::snapshot()),
             "estimate_memory" => Ok(crate::hardware::estimate(
                 args["bytes"].as_u64().ok_or("invalid_config")?,
+                args["projector_bytes"].as_u64().unwrap_or(0),
                 &args["settings"],
                 &args["hardware"],
             )),
@@ -380,7 +402,10 @@ impl Service {
                     .revoke_tool_grants(id()?, field(&args, "name")?)?;
                 Ok(Value::Null)
             }
-            "tool_diagnostics" => crate::toolbox::diagnostics(&args),
+            "tool_diagnostics" => crate::toolbox::diagnostics(
+                &args,
+                crate::vision::available(&self.root, &args["settings"]),
+            ),
             "enabled_skills" => crate::skills::suggestions(&self.store.profiles()?["skills"]),
             "scan_skills" => crate::skills::scan(&args["roots"]),
             "open_folder" => crate::skills::open(field(&args, "path")?),
@@ -500,6 +525,12 @@ impl Service {
                 }
                 self.store.edit_chat(id()?, patch)
             }
+            "check_workspace" => {
+                let path = field(&args, "workspace")?;
+                validate_workspace(&args)?;
+                std::fs::read_dir(path).map_err(|_| "invalid_workspace")?;
+                Ok(Value::Null)
+            }
             "scan_models" => Ok(json!(catalog::scan(&self.root, field(&args, "root")?)?)),
             "status" => {
                 let mut v = self.status();
@@ -521,7 +552,7 @@ impl Service {
                 let active = self.active.lock().unwrap();
                 let run = active
                     .as_ref()
-                    .filter(|r| args["run_id"] == r.id)
+                    .filter(|r| !r.chat.is_empty() && args["run_id"] == r.id)
                     .ok_or("stale_decision")?;
                 if op == "cancel_run" {
                     run.cancel();
@@ -656,9 +687,11 @@ impl Service {
         }
         // A send request cannot silently raise the access level or carry it to another folder.
         let saved = self.store.chat_settings(&chat)?;
-        if matches!(settings["policy"].as_str(), Some("approve" | "full"))
-            && (settings["policy"] != saved["policy"]
-                || settings["workspace"] != saved["workspace"])
+        if matches!(
+            settings["policy"].as_str(),
+            Some("approve" | "full" | "host")
+        ) && (settings["policy"] != saved["policy"]
+            || settings["workspace"] != saved["workspace"])
         {
             return Err("settings_conflict".into());
         }
@@ -699,6 +732,7 @@ impl Service {
                     *run.decision.lock().unwrap() = Decision {
                         pending: payload["call_id"].as_str().map(String::from),
                         question: kind == "question.requested",
+                        once_only: payload["risk"].is_string(),
                         answer: None,
                     };
                 }
@@ -727,7 +761,7 @@ impl Service {
                 _ => "failed",
             };
             if let Some(decision) = this.finish_deferred(&run, result.is_ok(), |settings| {
-                this.prepare(settings, &run.cancel, &mut emit)
+                this.prepare(settings, false, &run.cancel, &mut emit)
             }) {
                 match decision {
                     Ok(saved) => emit("settings.applied", saved),
@@ -819,6 +853,7 @@ impl Service {
     fn prepare(
         &self,
         s: &Value,
+        media: bool,
         cancel: &AtomicBool,
         notify: &mut dyn FnMut(&str, Value),
     ) -> Result<(), String> {
@@ -826,11 +861,15 @@ impl Service {
         let profile = if demo {
             Value::Null
         } else {
-            catalog::profile(
+            let profile = catalog::profile(
                 &self.root,
                 s,
                 crate::setup::server(&self.dir, field(s, "engine")?, field(s, "mode")?)?,
-            )?
+            )?;
+            if media && !profile["mmproj"].is_string() {
+                return Err("projector_missing".into());
+            }
+            profile
         };
         let mut rt = self.runtime.lock().unwrap();
         if demo {
@@ -902,18 +941,23 @@ impl Service {
             self.store.edit_chat(&run.chat, json!({"settings":s}))?;
         }
         if load || demo {
-            self.prepare(s, cancel, emit)?;
+            self.prepare(s, false, cancel, emit)?;
         }
         if load {
             return Ok(());
         }
         let mut prepared = false;
+        let vision = crate::vision::available(&self.root, s);
         let profiles = self.store.profiles()?;
         let instructions = crate::skills::instructions(&profiles["skills"], field(&args, "text")?)?;
-        let request = json!({"skill_instructions":instructions,"tools_catalog":profiles["tools_catalog"],"session_id":run.chat,"run_id":run.id,"text":args["text"],"attachment_ids":args.get("attachment_ids").cloned().unwrap_or_else(||json!([])),"workspace":s["workspace"],"agent":s["agent"],"settings":s});
+        let request = json!({"vision":vision,"report_rounds":true,"skill_instructions":instructions,"tools_catalog":profiles["tools_catalog"],"session_id":run.chat,"run_id":run.id,"text":args["text"],"attachment_ids":args.get("attachment_ids").cloned().unwrap_or_else(||json!([])),"workspace":s["workspace"],"agent":s["agent"],"settings":s});
         let mut generate = |body: Value, notify: &mut dyn FnMut(&str, Value)| {
+            let media = vortallum_engine::has_images(&body);
+            if media && !vision {
+                return Err("vision_unavailable".into());
+            }
             if !prepared {
-                self.prepare(s, cancel, notify)?;
+                self.prepare(s, media, cancel, notify)?;
                 prepared = true;
             }
             let mut rt = self.runtime.lock().unwrap();
@@ -958,6 +1002,7 @@ impl Service {
     }
     pub fn reset(&self, closing: bool) {
         self.resetting.store(true, Ordering::Release);
+        self.cancel_stand();
         let mut a = self.active.lock().unwrap();
         self.help_cancel.store(true, Ordering::Release);
         if let Some(run) = a.as_ref() {

@@ -50,6 +50,37 @@ fn send(db: &Store, req: Value) -> Result<Value, String> {
 }
 
 #[test]
+fn mixed_attachments_replay_pixels_only_when_vision_is_enabled() {
+    let (_dir, db) = setup();
+    let staged = db
+        .stage_attachments(
+            "a",
+            vec![picture("one.png", 32), text("note", "message body")],
+        )
+        .unwrap();
+    let mut req = request("first", json!([staged[0]["id"], staged[1]["id"]]));
+    req["vision"] = json!(true);
+    let first = send(&db, req).unwrap();
+    let parts = &first[1]["content"];
+    assert!(parts[0]["text"].as_str().unwrap().contains("message body"));
+    assert!(parts[1]["text"].as_str().unwrap().contains("one.png"));
+    assert!(parts[2]["image_url"]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
+    assert!(!db.read_chat("a").unwrap().to_string().contains("base64,"));
+    let mut again = request("again", json!([]));
+    again["vision"] = json!(true);
+    assert_eq!(send(&db, again).unwrap()[1], first[1]);
+    let text_only = send(&db, request("plain", json!([]))).unwrap();
+    assert!(text_only[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Earlier image omitted"));
+    assert!(!text_only.to_string().contains("base64,"));
+}
+
+#[test]
 fn text_is_in_the_model_context_but_saved_separately() {
     let (temp, db) = setup();
     let code = "fn main() {\n  println!(\"Привет!\");\n}\n";
@@ -72,7 +103,12 @@ fn text_is_in_the_model_context_but_saved_separately() {
     assert_eq!(db.read_chat("a").unwrap()["attachments"], stage);
     let original = request("r", json!([stage[0]["id"]]));
     let messages = send(&db, original.clone()).unwrap();
-    let content = messages[0]["content"].as_str().unwrap();
+    assert_eq!(messages[0]["role"], "system");
+    assert!(messages[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("delivers text only"));
+    let content = messages[1]["content"].as_str().unwrap();
     assert!(content.contains("пример.rs") && content.contains(code));
     assert!(!content.contains("second"));
     assert_eq!(send(&db, original).unwrap(), Value::Null);
@@ -92,7 +128,8 @@ fn text_is_in_the_model_context_but_saved_separately() {
     let db = Store::open(&path).unwrap();
     let followup = send(&db, request("next", json!([]))).unwrap();
     assert_eq!(messages[0], followup[0]);
-    assert_eq!(followup[2]["content"], "Проверь код");
+    assert_eq!(messages[1], followup[1]);
+    assert_eq!(followup[3]["content"], "Проверь код");
     assert_eq!(db.read_chat("a").unwrap()["attachments"], json!([stage[1]]));
 }
 
@@ -292,7 +329,9 @@ fn failure_cancel_and_crash_preserve_snapshots_and_newer_drafts() {
     assert_eq!(chat["attachments"], files);
     assert_eq!(chat["messages"][2]["run_status"], "interrupted");
     let messages = send(&db, request("retry", ids)).unwrap();
-    assert_eq!(messages.as_array().unwrap().len(), 1);
+    assert_eq!(messages.as_array().unwrap().len(), 2);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[1]["role"], "user");
     let chat = db.read_chat("a").unwrap();
     assert_eq!(chat["attachments"], json!([]));
     for n in 0..4 {

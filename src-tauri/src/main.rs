@@ -28,7 +28,12 @@ async fn api(
             &op,
             args,
             Arc::new(move |event| {
-                let _ = app.emit_to("main", "vortallum", event);
+                let channel = if event.get("comparison_id").is_some() {
+                    "stand"
+                } else {
+                    "vortallum"
+                };
+                let _ = app.emit_to("main", channel, event);
             }),
         )
     })

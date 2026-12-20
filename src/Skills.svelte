@@ -83,8 +83,8 @@
 
 <p class="sub">
   {t(
-    'Подключайте доверенные SKILL.md. В чате наберите / или @ и выберите скиллы для одного сообщения. Без выбора действуют все подключённые скиллы. Суммарный лимит на запрос — 128 КиБ.',
-    'Enable trusted SKILL.md files. Type / or @ in chat to select skills for one message. With no selection, all enabled skills apply. Combined limit per request is 128 KiB.',
+    'Подключайте доверенные SKILL.md. В чате наберите / или @ и выберите скиллы для одного сообщения. Суммарный лимит на запрос — 128 КиБ.',
+    'Enable trusted SKILL.md files. Type / or @ in chat to select skills for one message. Combined limit per request is 128 KiB.',
   )}
 </p>
 <div class="row wrap" role="group" aria-label={t('Папка скиллов', 'Skills folder')}>
@@ -158,6 +158,12 @@
     ><RefreshCw class={working ? 'spin' : ''} />{t('Обновить список', 'Refresh list')}</button
   >
 </div>
+<p class="sub">
+  {t(
+    'Без выбора в чате действуют все подключённые скиллы.',
+    'Without a selection in chat, all enabled skills apply.',
+  )}
+</p>
 {#if result.items.length}
   <div class="row wrap">
     <input

@@ -177,7 +177,12 @@ pub(crate) fn probe(engine: &str, server: &str) -> Result<Value, String> {
     vortallum_engine::probe_server(engine, Path::new(server), &devices)
 }
 
-pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value {
+pub(crate) fn estimate(
+    model_bytes: u64,
+    projector_bytes: u64,
+    settings: &Value,
+    hw: &Value,
+) -> Value {
     let mut warnings = vec![];
     let mut errors = Vec::new();
     let demo = settings["engine"] == "demo";
@@ -196,7 +201,20 @@ pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value 
     };
     let buffers = if demo { 0 } else { 512 };
     let ram_reserve = if demo { 0 } else { 1024 };
-    let total = weights.saturating_add(context).saturating_add(buffers);
+    let projector = if demo {
+        0
+    } else {
+        projector_bytes.div_ceil(1 << 20)
+    };
+    let total = weights
+        .saturating_add(context)
+        .saturating_add(buffers)
+        .saturating_add(projector);
+    let gpu_eligible = if settings["engine"] == "native" {
+        total.saturating_sub(projector)
+    } else {
+        total
+    };
     let gpu = !demo && settings["mode"] != "cpu";
     let mut budget = Some(0_u64);
     if gpu {
@@ -230,7 +248,7 @@ pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value 
             }
         }
     }
-    let vram = budget.map(|n| n.min(total));
+    let vram = budget.map(|n| n.min(gpu_eligible));
     // Full-residency estimate. The expert cache holds a subset of the weights.
     let ram = vram.map(|used| total.saturating_sub(used));
     let available = hw["ram_available_mib"].as_u64();
@@ -253,7 +271,7 @@ pub(crate) fn estimate(model_bytes: u64, settings: &Value, hw: &Value) -> Value 
             warnings.push("ram_low");
         }
     }
-    json!({"ok":errors.is_empty(),"approximate":true,"weights_mib":weights,
+    json!({"ok":errors.is_empty(),"approximate":true,"weights_mib":weights.saturating_add(projector),"projector_mib":projector,
         "budget_mib":combined,"ram_budget_mib":ram_budget,"deficit_mib":deficit,
         "context_mib":context,"buffers_mib":buffers,"ram_mib":ram,"ram_reserve_mib":ram_reserve,
         "vram_mib":vram,"vram_budget_mib":budget,"reserve_mib":if gpu{settings["reserve_mib"].as_u64()}else{Some(0)},
@@ -282,12 +300,13 @@ mod tests {
     fn absent_ram_or_gpu_telemetry_is_not_zero() {
         assert_eq!(memory("MemTotal: 1048576 kB", None), (Some(1024), None));
         let p = json!({"engine":"native","mode":"hybrid","reserve_mib":384,"vram_target_mib":10240,"context":4096});
-        let data = estimate(2048 << 20, &p, &json!({"gpus":[]}));
+        let data = estimate(2048 << 20, 0, &p, &json!({"gpus":[]}));
         assert_eq!(data["ok"], false);
         assert_eq!(data["errors"][0], "gpu_unavailable");
         assert!(data["vram_mib"].is_null());
         let cpu = estimate(
             2048 << 20,
+            0,
             &json!({"engine":"native","mode":"cpu","context":4096}),
             &json!({"ram_available_mib":1024}),
         );
@@ -301,12 +320,12 @@ mod tests {
     #[test]
     fn server_cap_bounds_estimate_without_double_counting_the_expert_cache() {
         let settings = json!({"engine":"bigmoe","mode":"cpu","ram_limit_mib":2048,"context":4096,"ram_expert_mib":1024});
-        let data = estimate(2048 << 20, &settings, &json!({"ram_available_mib":8192}));
+        let data = estimate(2048 << 20, 0, &settings, &json!({"ram_available_mib":8192}));
         assert_eq!(data["ram_mib"], 3072);
         assert_eq!(data["ram_budget_mib"], 2048);
         assert_eq!(data["deficit_mib"], 1024);
         assert_eq!(
-            estimate(2048 << 20, &settings, &json!({"ram_available_mib":2048}))["budget_mib"],
+            estimate(2048 << 20, 0, &settings, &json!({"ram_available_mib":2048}))["budget_mib"],
             1024
         );
     }
@@ -317,17 +336,20 @@ mod tests {
         let hw = json!({"ram_available_mib":4096,"gpus":[{
             "id":"GPU-01234567-89ab-cdef-0123-456789abcdef","cuda":true,"total_mib":8192,"free_mib":3072
         }]});
-        let exact = estimate(4608 << 20, &settings, &hw);
+        let small = estimate(512 << 20, 899283200, &settings, &hw);
+        assert_eq!(small["ram_mib"], 858);
+        assert_eq!(small["vram_mib"], 1536);
+        let exact = estimate(4608 << 20, 0, &settings, &hw);
         assert_eq!(exact["budget_mib"], 5632, "{exact}");
         assert_eq!(exact["deficit_mib"], 0);
-        assert_eq!(estimate(5120 << 20, &settings, &hw)["deficit_mib"], 512);
+        assert_eq!(estimate(5120 << 20, 0, &settings, &hw)["deficit_mib"], 512);
         let mut capped = settings.clone();
         capped["ram_limit_mib"] = json!(2048);
-        let plan = estimate(4608 << 20, &capped, &hw);
+        let plan = estimate(4608 << 20, 0, &capped, &hw);
         assert_eq!(plan["budget_mib"], 4608);
         assert_eq!(plan["deficit_mib"], 1024);
         let mut shared = hw;
         shared["gpus"][0]["shared"] = true.into();
-        assert!(estimate(5120 << 20, &settings, &shared)["budget_mib"].is_null());
+        assert!(estimate(5120 << 20, 0, &settings, &shared)["budget_mib"].is_null());
     }
 }

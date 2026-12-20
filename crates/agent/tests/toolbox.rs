@@ -83,10 +83,9 @@ fn no_folder_matches_the_two_actual_schemas_and_marks_sent() {
         &mut |_| unreachable!(),
         Some(&mut |body, emit| {
             assert_eq!(body["tools"], json!(actual));
-            assert_eq!(
-                body["messages"][0]["content"],
-                "System text\n\nLocal skills"
-            );
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(system.starts_with("System text\n\nLocal skills\n\n"));
+            assert!(system.contains("Images stay in drafts"));
             assert!(!body.to_string().contains("PRIVATE"));
             assert!(!body.to_string().contains("tool_diagnostics"));
             emit("request.sent", json!({}));
@@ -307,6 +306,7 @@ fn commands_printed_as_markdown_or_json_stay_in_the_chat() {
                 Some(&mut |body, emit| {
                     let system = body["messages"][0]["content"].as_str().unwrap();
                     assert!(system.starts_with("System text\n\nLocal skills"));
+                    assert!(system.contains("delivers text only"));
                     assert_eq!(
                         system.contains("run_bash"),
                         body["tools"][0]["function"]["name"] == "run_bash"

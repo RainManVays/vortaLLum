@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { Settings, Model } from './contract'
+import type { Settings, Model, Profiles } from './contract'
 import type { T } from './help'
 
 export function api<R>(op: string, args: Record<string, unknown> = {}): Promise<R> {
@@ -25,6 +25,27 @@ export function modelName(model: Model | undefined, id: string) {
     .replace(/-instruct/i, ' Instruct')
     .replace(/-q(\d)$/i, ' Q$1')
 }
+export function projector(model: Model | undefined, config: Settings) {
+  const files = model?.projectors
+  return config.projector_file ? files?.find((p) => p.file === config.projector_file) : files?.[0]
+}
+export function setVisionOverride(
+  profiles: Profiles, defaults: Settings, catalog: Model[], id: string,
+  key: 'vision_mode' | 'projector_file', value: string,
+) {
+  // Presets such as Qwen3.6 and Qwen3.6 Think share the same GGUF.
+  const path = catalog.find((m) => m.id === id)?.path
+  const ids = key === 'vision_mode' && path ? catalog.filter((m) => m.path === path).map((m) => m.id) : [id]
+  const next = { ...profiles.overrides }
+  for (const preset of ids) {
+    const layer = { ...next[preset] }
+    if (value === (profiles.common[key] ?? defaults[key])) delete layer[key]
+    else Object.assign(layer, { [key]: value })
+    if (Object.keys(layer).length) next[preset] = layer
+    else delete next[preset]
+  }
+  profiles.overrides = next
+}
 export const reloadKeys: (keyof Settings)[] = [
   'preset',
   'mode',
@@ -40,6 +61,8 @@ export const reloadKeys: (keyof Settings)[] = [
   'gpu_expert_mib',
   'moe_stream',
   'models_root',
+  'vision_mode',
+  'projector_file',
 ]
 export function profileChanged(a: Settings, b: Settings) {
   return reloadKeys.some((k) => a[k] !== b[k])
@@ -75,6 +98,11 @@ export function errorHint(message: string, t: T) {
       'Проверьте установку движка или выберите другой профиль.',
       'Check the engine installation or switch profiles.',
     ),
+    vision_unavailable: t('Сервер не подтвердил поддержку изображений. Проверьте проектор.', 'Server did not confirm vision. Check the projector.'),
+    wrong_projector: t('Сервер загрузил другой проектор. Проверьте выбор в папке моделей.', 'The server loaded a different projector. Check the selection in Model folder.'),
+    invalid_projector: t('Проверьте путь к проектору и повторите сканирование.', 'Check the projector path and scan again.'),
+    projector_missing: t('Проектор отсутствует. Повторите сканирование папки моделей.', 'Projector missing. Rescan the model folder.'),
+    image_limit: t('До 8 изображений за один ход.', 'Up to 8 images per turn.'),
     models_root: t('Проверьте путь к папке моделей.', 'Check the model folder path.'),
     missing_part: t('Проверьте комплект GGUF в разделе «Модели».', 'Check the GGUF set under Models.'),
     invalid_config: t('Проверьте параметры текущего профиля.', 'Check the current profile settings.'),
@@ -135,6 +163,10 @@ export function errorHint(message: string, t: T) {
       'Context full. Reduce attachments, increase context or start a new chat.',
     ),
     busy: t('Дождитесь завершения активной задачи.', 'Wait for the active task to finish.'),
+    round_limit: t(
+      'Агент достиг лимита раундов. Проверьте последние вызовы инструментов. Для продолжения можно увеличить лимит в разделе «Права и инструменты».',
+      'The agent reached its round limit. Check the latest tool calls. You can raise the limit in Permissions & tools.',
+    ),
     reasoning_limit: t(
       'Модель израсходовала все токены ответа на рассуждения. Увеличьте лимит ответа (max_tokens) и повторите запрос.',
       'The model used all reply tokens for reasoning. Increase the reply limit (max_tokens) and retry.',

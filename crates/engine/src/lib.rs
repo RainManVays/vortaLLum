@@ -1,5 +1,6 @@
 //! Linux, single process, single model. The caller serializes access and owns
 //! the cancellation flag until its load or generation has returned.
+mod comparison;
 mod context;
 pub mod devices;
 mod probe;
@@ -125,15 +126,23 @@ fn apply_sampling(body: &mut Value, profile: &Value) -> Result<()> {
 
 // Request options affect the next completion, not the process or its weights.
 // Compare all other fields, including any new load options added in the future.
-fn same_load(current: &Value, requested: &Value) -> bool {
+fn load_changes<'a>(current: &'a Value, requested: &'a Value) -> Vec<&'a str> {
     let (Some(a), Some(b)) = (current.as_object(), requested.as_object()) else {
-        return false;
+        return vec!["invalid_config"];
     };
-    a.keys().chain(b.keys()).all(|k| {
-        matches!(k.as_str(), "max_tokens" | "thinking")
-            || SAMPLING.contains(&k.as_str())
-            || a.get(k) == b.get(k)
-    })
+    a.keys()
+        .chain(b.keys().filter(|k| !a.contains_key(*k)))
+        .map(String::as_str)
+        .filter(|&k| {
+            !matches!(k, "max_tokens" | "thinking")
+                && !SAMPLING.contains(&k)
+                && a.get(k) != b.get(k)
+        })
+        .collect()
+}
+
+fn same_load(current: &Value, requested: &Value) -> bool {
+    load_changes(current, requested).is_empty()
 }
 
 fn check_config(cfg: &Value) -> Result<()> {
@@ -238,6 +247,10 @@ fn plan_sample(plan: &Value, path: &Value) -> Value {
         }
     }
     sample
+}
+
+pub fn has_images(body: &Value) -> bool {
+    context::images(body) > 0
 }
 
 struct Session {
@@ -359,6 +372,10 @@ impl Session {
             return Err("unsupported_capability: planner".into());
         }
         let mut values = json!({"model":p["model"],"threads":p["threads"],"ctx-size":p["context"]});
+        if let Some(file) = p["mmproj"].as_str() {
+            values["mmproj"] = json!(file);
+            values["image-max-tokens"] = json!(context::IMAGE_BUDGET);
+        }
         if !auto {
             values["moe-stream"] = json!(p["moe_stream"] == true);
             values["gpu-layers"] = if p["mode"] == "cpu" {
@@ -414,6 +431,10 @@ impl Session {
             if data["model_alias"] != p["preset"] || data["model_path"] != p["model"] {
                 return Err("wrong_model".into());
             }
+            self.details["vision"] = json!(data["modalities"]["vision"] == true);
+            self.details["projector"] = json!(p["mmproj"]
+                .as_str()
+                .and_then(|path| std::path::Path::new(path).file_name()?.to_str()));
             self.details["version"] = api.version(&data["build_info"]);
             self.details["n_ctx"] = data["default_generation_settings"]["n_ctx"].clone();
         } else {
@@ -422,10 +443,24 @@ impl Session {
                 self.details["state"] = data["state"].clone();
                 return Ok(false);
             }
+            self.details["vision"] = json!(data["model"]["vision"] == true);
+            self.details["projector"] = data["model"]["projector"].clone();
+            if let Some(file) = p["mmproj"].as_str() {
+                if std::path::Path::new(file)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    != data["model"]["projector"].as_str()
+                {
+                    return Err("wrong_projector".into());
+                }
+            }
             self.details["streaming"] = json!(data["model"]["streaming"].as_bool());
             self.details["version"] = api.version(&data["version"]);
             self.details["n_ctx"] = data["model"]["n_ctx"].clone();
             expert_mode(p, &self.details["streaming"])?;
+        }
+        if p["mmproj"].is_string() && self.details["vision"] != true {
+            return Err("vision_unavailable".into());
         }
         if !self.details["n_ctx"].as_u64().is_some_and(|n| n > 0) {
             return Err("invalid_context_size".into());
@@ -511,8 +546,13 @@ impl Session {
             .filter(|n| *n > 0)
             .or_else(|| p["context"].as_u64())
             .ok_or("invalid_config: context")?;
+        let media = has_images(&body);
+        if media && (self.details["vision"] != true || !p["mmproj"].is_string()) {
+            return Err("vision_unavailable".into());
+        }
         let plan = context::budget(
             &self.server.api,
+            self.native(),
             &mut body,
             window as usize,
             p["max_tokens"]
@@ -523,7 +563,11 @@ impl Session {
         let mut tokens = tokens::Tokens::new(self.native());
         tokens.budget(plan, emit);
         if let Some(record) = trace {
-            record("request", &body);
+            if media {
+                record("request", &json!({"media_redacted":true}));
+            } else {
+                record("request", &body);
+            }
         }
         let response = self.server.api.request_sent(
             "POST /v1/chat/completions",
@@ -679,9 +723,19 @@ impl Engine {
     }
 
     pub fn generate(&mut self, body: Value, cancel: &AtomicBool, emit: &mut Emit) -> Result<Value> {
+        self.generate_inner(body, cancel, emit, true)
+    }
+
+    fn generate_inner(
+        &mut self,
+        body: Value,
+        cancel: &AtomicBool,
+        emit: &mut Emit,
+        trace: bool,
+    ) -> Result<Value> {
         check(cancel)?;
         let session = self.session.as_mut().ok_or("not_ready")?;
-        let result = session.generate(body, cancel, emit, self.trace.as_ref());
+        let result = session.generate(body, cancel, emit, self.trace.as_ref().filter(|_| trace));
         if cancel.load(Ordering::Acquire) || matches!(&result,Err(e) if e=="cancelled") {
             session.cancel();
             self.stop();

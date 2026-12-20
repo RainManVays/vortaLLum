@@ -5,9 +5,16 @@
   let {
     t,
     profiles = $bindable(),
+    saved,
     text,
     apply,
-  }: { t: T; profiles: Profiles; text: string; apply: (value: string) => void } = $props()
+  }: {
+    t: T
+    profiles: Profiles
+    saved: Profiles['prompts']
+    text: string
+    apply: (value: string) => void
+  } = $props()
 
   let selected = $state('')
   let entry = $derived(profiles.prompts.find((p) => p.id === selected))
@@ -93,7 +100,14 @@
       onchange={(e) => select(e.currentTarget.value)}
     >
       <option value="">{t('Новый промпт из профиля', 'New prompt from profile')}</option>
-      {#each profiles.prompts as prompt}<option value={prompt.id}>{prompt.name}</option>{/each}
+      {#each profiles.prompts as prompt}
+        {@const pending = !saved.some(
+          (p) => p.id === prompt.id && p.name === prompt.name && p.text === prompt.text,
+        )}
+        <option value={prompt.id}
+          >{prompt.name}{pending ? t(' · Ожидает сохранения', ' · Pending save') : ''}</option
+        >
+      {/each}
     </select>
     {#if entry}
       <button type="button" onclick={() => review('edit')}>{titles.edit}</button>
@@ -124,7 +138,7 @@
     <div class="row controls">
       {@render promptName()}
       <button type="button" disabled={!name.trim() || !validText(text) || duplicate} onclick={create}>
-        <BookmarkPlus />{t('Сохранить в библиотеку', 'Add to library')}
+        <BookmarkPlus />{t('Добавить в библиотеку', 'Add to library')}
       </button>
     </div>
   {/if}

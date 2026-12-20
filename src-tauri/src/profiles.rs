@@ -30,6 +30,8 @@ pub fn reload_changed(applied: &Value, desired: &Value) -> bool {
         "gpu_expert_mib",
         "moe_stream",
         "models_root",
+        "vision_mode",
+        "projector_file",
     ]
     .iter()
     .any(|key| applied[*key] != desired[*key])
@@ -45,7 +47,7 @@ pub fn with_defaults(mut profiles: Value, defaults: &Value) -> Value {
         if common["threads_auto"] == true {
             common.insert("threads".into(), defaults["threads"].clone());
         }
-        for key in ["chat_font_size", "ui_font_size"] {
+        for key in ["chat_font_size", "ui_font_size", "round_limit"] {
             common.entry(key).or_insert_with(|| defaults[key].clone());
         }
     }

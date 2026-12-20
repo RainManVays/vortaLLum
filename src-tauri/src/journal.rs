@@ -182,9 +182,9 @@ fn safe_kind(name: &str) -> &str {
         "run.started" | "run.finished" | "run.failed" | "engine.error" | "app.error"
         | "model.state" | "tool.requested" | "tool.result" | "tool.decided" | "tools.selected"
         | "question.requested" | "question.answered" | "settings.applied" | "settings.failed"
-        | "metrics.sample" | "usage.updated" | "message.delta" | "reasoning.delta"
-        | "request.sent" | "history" | "request" | "response" | "error" | "warn" | "info"
-        | "debug" | "trace" => name,
+        | "metrics.sample" | "agent.round" | "usage.updated" | "message.delta"
+        | "reasoning.delta" | "request.sent" | "history" | "request" | "response" | "error"
+        | "warn" | "info" | "debug" | "trace" => name,
         _ => "event",
     }
 }
@@ -303,6 +303,7 @@ pub(crate) fn summary(data: &Value, payload: &Value) -> Value {
                     | "saved"
                     | "approve"
                     | "full"
+                    | "host"
                     | "deny"
                     | "read"
             )

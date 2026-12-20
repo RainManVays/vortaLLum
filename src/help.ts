@@ -66,8 +66,8 @@ export function info(t: T, field: Field) {
         ...value,
         when: impacts.next,
         effect: t(
-          '«Спрашивать» учитывает сохранённые разрешения. «Чтение папки» разрешает чтение и поиск, «Автоправки» также разрешают запись. «Полный доступ» разрешает все включённые инструменты, включая команды и сетевые обращения. Режим можно изменить в поле ввода чата.',
-          'Ask honors saved permissions. Read folder allows reads and searches. Auto-edit also permits edits. Full access allows all enabled tools, including commands and web requests. Change modes in the chat composer.',
+          'Ask for approval запрашивает разрешение с учётом сохранённых решений. Approve for me автоматически читает проект и применяет точечные правки. В Full access команды работают с правами пользователя, включая файлы за пределами проекта и сеть. Для выявленного риска требуется разовое подтверждение.',
+          'Ask for approval honors saved grants. Approve for me reads project files and applies targeted edits. Full access runs commands as your user with file and network access. Detected risks require one-time approval.',
         ),
       }
     case 'idle_seconds':

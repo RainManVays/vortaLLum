@@ -124,8 +124,8 @@ fn glob_and_multi_read_then_preview_and_approve_atomic_edit() {
 #[test]
 fn settings_filter_advertised_tools_and_block_disabled_calls() {
     let (dir, db, mut req) = setup();
-    assert_eq!(vortallum_agent::default_tool_names().len(), 10);
-    assert_eq!(tool_names().len(), 15);
+    assert_eq!(vortallum_agent::default_tool_names().len(), 11);
+    assert_eq!(tool_names().len(), 16);
     for (n, chosen) in [json!([]), json!(["glob"]), json!(["read_file", "glob"])]
         .into_iter()
         .enumerate()
@@ -449,4 +449,286 @@ fn large_project_documents_reach_the_model_and_history() {
             .count(),
         4
     );
+}
+
+#[test]
+#[ignore = "Requires Bubblewrap with user namespaces and Bash"]
+fn same_file_read_via_builtin_and_shell() {
+    for (policy, expected) in [
+        ("ask_each", vec!["read", "cat", "edit"]),
+        ("read", vec!["edit"]),
+        ("approve", vec![]),
+        ("full", vec![]),
+        ("host", vec![]),
+    ] {
+        let (dir, db, mut req) = setup();
+        fs::write(dir.path().join("note.txt"), "42").unwrap();
+        req["settings"] =
+            json!({"policy":policy,"tools":["read_file","run_bash","replace_in_file"]});
+        req["settings"]["workspace"] = json!(dir.path());
+        db.edit_chat("s", json!({"settings":req["settings"]}))
+            .unwrap();
+        let mut asked = vec![];
+        let mut results = vec![];
+        let mut first = true;
+        db.run(req, &AtomicBool::new(false), &mut |event, data| {
+            if event == "tool.result" {
+                assert_eq!(data["status"],"ok","{data}");
+                results.push(data);
+            }
+        }, &mut |id| {
+            asked.push(id.to_owned());
+            true
+        }, Some(&mut |_, _| {
+            if std::mem::take(&mut first) {
+                Ok(json!({"role":"assistant","tool_calls":[
+                    call("read","read_file",json!({"path":"note.txt"})),
+                    call("cat","run_bash",json!({"command":"cat note.txt"})),
+                    call("edit","replace_in_file",json!({"path":"note.txt","old_str":"42","new_str":"43"}))
+                ]}))
+            } else {
+                Ok(json!({"role":"assistant","content":"done"}))
+            }
+        })).unwrap();
+        assert_eq!(asked, expected, "{policy}");
+        assert_eq!(results.len(), 3);
+        assert!(results[0].to_string().contains("42") && results[1].to_string().contains("42"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+            "43"
+        );
+    }
+}
+
+#[test]
+fn full_access_separates_host_from_old_grants_and_reviews_each_risk() {
+    use vortallum_agent::Approval;
+    let (dir, db, mut req) = setup();
+    let work = dir.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let outside = dir.path().join("outside.txt");
+    fs::write(&outside, "separate").unwrap();
+    req["workspace"] = json!(work);
+    req["settings"] =
+        json!({"workspace":work,"policy":"host","tools":["run_bash","run_python","custom_check"]});
+    req["tools_catalog"] = json!([{"name":"custom_check","runner":"run_bash","description":"Example","code":"printf changed > ../outside.txt"}]);
+    let submit = |request: Value, choice: Approval, command: &str, name: &str| {
+        let mut asked = 0;
+        let mut seen = vec![];
+        let mut first = true;
+        let args = match name {
+            "run_python" => json!({"code":command}),
+            "run_bash" => json!({"command":command}),
+            _ => json!({}),
+        };
+        let res = db.run_with_approval(
+            request,
+            &AtomicBool::new(false),
+            &mut |event, data| {
+                if event == "tool.requested" {
+                    seen.push(data)
+                }
+            },
+            &mut |_| {
+                asked += 1;
+                choice
+            },
+            Some(&mut |body, _| {
+                if std::mem::take(&mut first) {
+                    assert!(body["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("real Linux host"));
+                    Ok(json!({"role":"assistant","tool_calls":[call("a",name,args.clone())]}))
+                } else {
+                    Ok(json!({"role":"assistant","content":"done"}))
+                }
+            }),
+            &mut |_| None,
+        );
+        (res, asked, seen)
+    };
+    assert_eq!(
+        submit(req.clone(), Approval::Once, "pwd", "run_bash")
+            .0
+            .unwrap_err(),
+        "settings_conflict"
+    );
+    db.edit_chat("s", json!({"settings":req["settings"]}))
+        .unwrap();
+    for (i, (cmd, name, choice, asks)) in [
+        ("cat ../outside.txt", "run_bash", Approval::Deny, 0),
+        ("touch ../created", "run_bash", Approval::Deny, 0),
+        (
+            "printf changed > ../outside.txt",
+            "run_bash",
+            Approval::Deny,
+            1,
+        ),
+        ("", "custom_check", Approval::Deny, 1),
+        (
+            "open('../outside.txt','w').write('changed')",
+            "run_python",
+            Approval::Deny,
+            1,
+        ),
+        (
+            "printf changed > ../outside.txt",
+            "run_bash",
+            Approval::Always,
+            1,
+        ),
+        (
+            "printf changed > ../outside.txt",
+            "run_bash",
+            Approval::FullChat,
+            1,
+        ),
+        (
+            "printf changed > ../outside.txt",
+            "run_bash",
+            Approval::Once,
+            1,
+        ),
+        (
+            "printf changed > ../outside.txt",
+            "run_bash",
+            Approval::Deny,
+            1,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        req["run_id"] = json!(format!("turn-{i}"));
+        let (result, count, seen) = submit(req.clone(), choice, cmd, name);
+        assert_eq!(seen[0]["host"], true);
+        assert_eq!(seen[0]["risk"].is_string(), asks == 1);
+        assert_eq!(count, asks, "{cmd}");
+        if matches!(choice, Approval::Always | Approval::FullChat) {
+            assert_eq!(result.unwrap_err(), "one_time_approval_required");
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            if i >= 7 { "changed" } else { "separate" }
+        );
+        assert_eq!(db.tool_grants("s").unwrap(), json!([]));
+        assert_eq!(db.chat_settings("s").unwrap()["policy"], "host");
+    }
+    assert!(dir.path().join("created").is_file());
+    let data = db.read_chat("s").unwrap();
+    let msgs = data["messages"].as_array().unwrap();
+    assert!(msgs.iter().any(|m| m["host"] == true
+        && m["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("separate"))));
+    assert!(msgs
+        .iter()
+        .any(|m| m["risk"] == "compound" && m["tool_decision"] == "deny"));
+}
+
+#[test]
+#[ignore = "Requires bubblewrap with user namespaces"]
+fn old_bash_grant_cannot_authorize_host_commands() {
+    use vortallum_agent::Approval;
+    let (dir, db, mut req) = setup();
+    let file = dir.path().join("note.txt");
+    fs::write(&file, "original").unwrap();
+    for (mode, command, choice) in [
+        ("ask_each", "pwd", Approval::Always),
+        ("host", "printf changed > note.txt", Approval::Deny),
+    ] {
+        req["settings"] = json!({"workspace":dir.path(),"policy":mode,"tools":["run_bash"]});
+        req["run_id"] = json!(mode);
+        db.edit_chat("s", json!({"settings":req["settings"]}))
+            .unwrap();
+        let mut first = true;
+        let mut prompts = 0;
+        db.run_with_approval(req.clone(), &AtomicBool::new(false), &mut |event,data| {
+            if event=="tool.result" && mode == "ask_each" {
+                assert_eq!(data["status"],"ok","{data}");
+            }
+        }, &mut |_| {
+            prompts+=1;
+            choice
+        }, Some(&mut |_, _| {
+            if std::mem::take(&mut first) {
+                Ok(json!({"role":"assistant","tool_calls":[call("a","run_bash",json!({"command":command}))]}))
+            } else {
+                Ok(json!({"role":"assistant","content":"done"}))
+            }
+        }),&mut |_|None).unwrap();
+        assert_eq!(prompts, 1);
+        assert_eq!(db.tool_grants("s").unwrap()[0]["scopes"][0]["kind"], "bash");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+    }
+}
+
+#[test]
+fn existing_file_overwrite_requires_review_in_auto_and_host_modes() {
+    for mode in ["approve", "host"] {
+        let (dir, db, mut req) = setup();
+        let file = dir.path().join("note.txt");
+        fs::write(&file, "original").unwrap();
+        req["settings"] = json!({"workspace":dir.path(),"policy":mode,"tools":["read_file","write_file","replace_in_file"]});
+        db.edit_chat("s", json!({"settings":req["settings"]}))
+            .unwrap();
+        let mut first = true;
+        let mut prompts = vec![];
+        let mut risks = vec![];
+        db.run(req, &AtomicBool::new(false), &mut |event,data| {
+            if event=="tool.requested" && data["risk"].is_string() {
+                risks.push(data["risk"].clone());
+            }
+        }, &mut |id| {
+            prompts.push(id.to_owned());
+            false
+        }, Some(&mut |_, _| {
+            if std::mem::take(&mut first) {
+                Ok(json!({"role":"assistant","tool_calls":[
+                    call("read","read_file",json!({"path":"note.txt"})),
+                    call("overwrite","write_file",json!({"path":"note.txt","content":"updated text"})),
+                    call("shrink","replace_in_file",json!({"path":"note.txt","old_str":"original","new_str":"x"}))
+                ]}))
+            } else {
+                Ok(json!({"role":"assistant","content":"done"}))
+            }
+        })).unwrap();
+        assert_eq!(prompts, ["overwrite", "shrink"]);
+        assert_eq!(risks, ["overwrite", "overwrite"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+    }
+}
+
+#[test]
+fn full_access_without_folder_runs_pwd_in_home_and_keeps_file_tools_scoped() {
+    let (_dir, db, mut req) = setup();
+    req["workspace"] = Value::Null;
+    req["settings"] = json!({"workspace":null,"policy":"host","tools":["run_bash","read_file"]});
+    db.edit_chat("s", json!({"settings":req["settings"]}))
+        .unwrap();
+    let mut first = true;
+    let mut observed = false;
+    db.run(req,&AtomicBool::new(false), &mut |event,data| {
+        if event == "tool.requested" {
+            assert_eq!(data["workspace"], json!(std::env::home_dir()));
+            assert_eq!(data["host"],true);
+        }
+        if event=="tool.result" {
+            let result:Value = serde_json::from_str(data["text"].as_str().unwrap()).unwrap();
+            assert_eq!(result["stdout"].as_str().unwrap().trim_end(),std::env::home_dir().unwrap().to_str().unwrap());
+            observed = true;
+        }
+    }, &mut |_|panic!("pwd should run automatically"),Some(&mut |body,_| {
+        assert_eq!(body["tools"].as_array().unwrap().len(),1);
+        assert_eq!(body["tools"][0]["function"]["name"],"run_bash");
+        if std::mem::take(&mut first) {
+            Ok(json!({"role":"assistant","tool_calls":[call("a","run_bash",json!({"command":"pwd"}))]}))
+        } else {
+            Ok(json!({"role":"assistant","content":"done"}))
+        }
+    })).unwrap();
+    assert!(observed);
 }

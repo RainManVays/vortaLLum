@@ -132,6 +132,31 @@ fn mime(bytes: &[u8]) -> Reply<&'static str> {
     Ok("text/plain")
 }
 
+fn video(p: &Path) -> bool {
+    p.extension().and_then(|v| v.to_str()).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "mp4" | "m4v" | "mov" | "mkv" | "avi" | "webm"
+        )
+    })
+}
+
+// Pin the file by inode and change time. Reading a multi-hour recording in
+// full merely to offer a frame picker would block the preview.
+fn video_stamp(meta: &fs::Metadata) -> String {
+    digest(
+        format!(
+            "{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+        .as_bytes(),
+    )
+}
+
 pub fn preview(paths: &Value) -> Reply {
     let mut todo = VecDeque::new();
     let mut seen = HashSet::new();
@@ -190,6 +215,10 @@ pub fn preview(paths: &Value) -> Reply {
                 todo.extend(children);
             } else {
                 count += 1;
+                if video(&p) && meta.is_file() {
+                    files.push(json!({"path":p,"from_folder":depth>0,"name":p.file_name().unwrap().to_str(),"bytes":meta.len(),"mime":"video/frames","hash":video_stamp(&meta)}));
+                    return Ok(());
+                }
                 let bytes = content(fd, 8 * MIB)?;
                 let kind = mime(&bytes)?;
                 files.push(json!({"path":p,"from_folder":depth>0,"name":p.file_name().unwrap().to_str(),"bytes":bytes.len(),"mime":kind,"hash":digest(&bytes)}));
@@ -213,6 +242,67 @@ pub fn uploads(list: &Value) -> Reply<Vec<Upload>> {
     for file in files {
         let p = local(file["path"].as_str().ok_or("invalid_path")?)?;
         visible(&p)?;
+        if video(&p) {
+            let fd = open(&p)?;
+            let stamp = || -> Reply<String> {
+                let m = fd.metadata().map_err(|_| "unreadable")?;
+                if !m.is_file() {
+                    return Err("unsupported".into());
+                }
+                Ok(video_stamp(&m))
+            };
+            if file["hash"] != stamp()? {
+                return Err("file_changed".into());
+            }
+            let timestamps = file["frames_ms"]
+                .as_array()
+                .filter(|v| !v.is_empty() && v.len() <= 8)
+                .ok_or("video_times")?;
+            let mut last = None;
+            for t in timestamps {
+                let ms = t
+                    .as_u64()
+                    .filter(|v| *v <= 604800000 && last.is_none_or(|n| n < *v))
+                    .ok_or("video_times")?;
+                last = Some(ms);
+                if out.len() >= 16
+                    || out
+                        .iter()
+                        .filter(|f: &&Upload| f.1.starts_with("image/"))
+                        .count()
+                        >= 8
+                {
+                    return Err("image_limit".into());
+                }
+                let bytes = vortallum_agent::video_frame(&fd, ms).map_err(|e| {
+                    match e.to_string().as_str() {
+                        "video_unavailable" => "video_unavailable",
+                        "timeout" => "video_timeout",
+                        _ => "video_frame_failed",
+                    }
+                })?;
+                total += bytes.len();
+                if total > 16 * MIB {
+                    return Err("attachment_limit".into());
+                }
+                let name = p
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .chars()
+                    .take(55)
+                    .collect::<String>();
+                out.push((
+                    format!("{name} @ {}.{:03}s.jpg", ms / 1000, ms % 1000),
+                    "image/jpeg".into(),
+                    bytes,
+                ));
+            }
+            if file["hash"] != stamp()? {
+                return Err("file_changed".into());
+            }
+            continue;
+        }
         let bytes = content(open(&p)?, 8 * MIB)?;
         total += bytes.len();
         if total > 16 * MIB {
