@@ -120,7 +120,7 @@ window.onload = async () => {
     el('.profile .access').compareDocumentPosition(el('.scope-controls')) & Node.DOCUMENT_POSITION_FOLLOWING, 'UX-09')
   await click('.profile .access')
   await click('dialog[open] .option:nth-of-type(2)')
-  check(el('.profile .access').innerText.includes('Чтение папки'), 'UX-27 mode')
+  check(el('.profile .access').innerText.includes('Автосогласование'), 'UX-27 mode')
   check(el('#profile-form').clientHeight > 0, 'UX-26 settings closed')
   check(!window.ipcCalls.some(c => ['save_profiles','load_model'].includes(c.op)), 'unexpected form submit')
   await choose('Инструкции и промпты','.profile aside button')
